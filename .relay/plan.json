@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T17:02:56+08:00",
+  "updated": "2026-12-03T18:33:35+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 4
+    "used_rounds": 7
   },
   "milestones": [
     {
@@ -407,7 +407,7 @@
       "id": "T12",
       "title": "光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T11"
       ],
@@ -425,12 +425,12 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 2,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:25+08:00",
-      "updated": "2026-12-03T14:43:25+08:00"
+      "updated": "2026-12-03T17:43:08+08:00"
     },
     {
       "id": "T13",

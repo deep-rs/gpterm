@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M3
-- 下一步精确动作：领取 T12，对齐光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报（原版参考 `src/views/termwidget.cpp` 光标与滚轮处理、`settings.cpp` 历史行数；本仓 `terminal.rs` 的 cursor/scroll 路径）。T11 已完成：搜索改为全历史匹配、双向回绕、命中置顶选中，并修复搜索框订阅 panic 与滚到历史整屏空白两个阻塞 bug。
+- 下一步精确动作：领取 T13，让不透明度与背景模糊真实生效（原版 `mainwindow.cpp` 窗口特效 `Service::onWindowEffectEnabled`、`termwidget.cpp` 的 `setBlendColor` 透明度；本仓 `theme::terminal_background` 已叠加 opacity，需查 dtk-gpui 窗口透明/模糊能力并补齐）。T12 已完成：四光标形状+DECSCUSR、500ms 闪烁与焦点/按键相位、历史行数实时缩容、滚轮 3 行/格与 64/65 上报、备用屏幕 SS3 方向键、Ctrl+滚轮缩放、scroll_on_key；顺带修正配色 RGB→HSLA 误用。
 
 ## 阶段拆解（当前里程碑内，可选）
 
@@ -37,7 +37,7 @@
 
 - [x] T10 实现进程退出、自动关闭与 keep-open 语义
 - [x] T11 重写搜索：全历史匹配、上一个/下一个回滚定位与高亮
-- [ ] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
+- [x] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
 - [ ] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
 - [ ] T14 终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）
 - [ ] T15 字体选择器与字体/字号/行高按原版规则生效
@@ -50,6 +50,7 @@
 - 2026-12-03 M2 完成：T6–T9 全部 done，16 个单测全过、`check.sh` 通过。配置兼容事实：`config.conf` 扁平段与 DSettings 点号段双读双写；`server-config.conf`/`command-config.conf` 原版 INI 分组；`customTheme.colorscheme` 读写 `[ColorN]/[ColorNIntense]`+`TitleStyle` 并保留未知键；`wininfo-config.conf` 用 `[General] window_width/window_height` 并保留 quake 等未知键。主题语义按原版：`theme` 仅 Light/Dark（其它值归一 Dark 并清空 expand），`expand_theme` 存内置主题名或 customTheme 绝对路径。
 - 2026-12-03 M3/T10 完成：新增 `terminal::ExitPolicy`（默认自动关闭；`--keep-open` 与 `-e` 保留终端；`-C` 非 keep-open 自动补 `exit`）与 `LaunchOptions`（仅窗口首标签继承 CLI 属性，新标签/分屏默认自动关闭）。退出收尾按原版 `closeSplit`：多分屏只移除该分屏，最后一个终端关标签，最后一个标签关窗口（`close_window_if_empty` + `defer` 关窗）。keep-open 退出按 `Session::done`：0 退出打印 "Press any keys to exit"、非 0 改会话标题，任意键关闭。Xvfb 实测 4 场景（-e/-C/默认 exit/--keep-open+exit），25 项单测与 `check.sh` 通过。已知差异：本仓 `expand_title` 的 `%w` 仍是 cwd（原版 `%w` 是 shell 标题），非 0 退出的标题反馈不可见，留 M4/T16 修。
 - 2026-12-03 M3/T11 完成：搜索改为全历史匹配（`grid.topmost_line..bottommost_line`，含 scrollback），行文本跳过宽字符占位并裁行尾空白；next/prev 按原版方向（上次命中 end/start）并在端点回绕；命中行滚到视口顶部（`-line` 钳制）并设为选区高亮；原版固定大小写敏感，复选框默认勾选。附带修复两个搜索路径阻塞 bug：搜索框 InputEvent 订阅里 `weak.update(MainWindow)` 自更新 panic（改用回调 `&mut self`）；`build_rows` 用绝对行当视口行并跳过负行，滚到历史时整屏空白（改用 `point_to_viewport` 映射）。7 项 search 单测、32 项全量单测、`check.sh` 通过；Xvfb 实测 row 42 回滚、双向回绕、大小写开关。
+- 2026-12-03 M3/T12 完成（`286bd8f`）：光标四形状 0..3 + DECSCUSR 覆盖（`TermConfig.default_cursor_style` + `Term::cursor_style()`）；闪烁 500ms 半周期、按键/焦点重置相位、失焦停闪且方块转描边；历史行数运行时经 `Term::set_options` 缩容；滚轮 3 行/格（gpui `Lines(3)`、方向修正）、程序鼠标模式上报 64/65（legacy+SGR）、备用屏幕模拟 Up/Down 并补 DECCKM SS3、Ctrl+滚轮仅焦点终端缩放、`scroll_on_key`。设置对话框临时状态改为从已保存配置初始化、光标形状改四选一。顺带修正 `Rgb::hsla`/`hsla_from` 把 RGB 当 HSL 的配色 bug。38 项单测 + `check.sh` 通过；Xvfb 实测四形状/闪烁/失焦/历史 5000→100/滚轮 3 行/less/64+65/ctrl 缩放。已知差异：负 history（原版=无限文件历史）按 0 处理；设置对话框 Input 点击不聚焦（穿透到终端，Tab 可用）留 M5。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
