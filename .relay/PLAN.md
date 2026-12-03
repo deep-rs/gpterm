@@ -28,7 +28,7 @@
 - [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M5（M4/T18 已完成并关闭 M4）
+- 当前里程碑：M5
 - 下一步精确动作：进入 **M5/T19 DSettingsDialog 等价设置界面**——按原版 `src/settings/settings.cpp` 与 `src/assets/other/default-config.json` 盘点全部设置项/分组/控件类型/默认值，对照现有 `src/app.rs render_settings_dialog` 子集补齐布局与持久化（T19）；随后 T20 快捷键管理器（`shortcutmanager.cpp`：查看/修改/冲突检测/恢复默认）。M4 收尾已完成：`docs/parity.md` 1.2/1.3/2.8 已更新。
 - M4 遗留差异（不阻塞 M5）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
