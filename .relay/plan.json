@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T18:33:35+08:00",
+  "updated": "2026-12-03T21:13:37+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 7
+    "used_rounds": 9
   },
   "milestones": [
     {
@@ -436,7 +436,7 @@
       "id": "T13",
       "title": "不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T12"
       ],
@@ -454,13 +454,13 @@
         "notes": "",
         "rounds": 0
       },
-      "crash_count": 0,
+      "crash_count": 1,
       "attempts": 0,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:26+08:00",
-      "updated": "2026-12-03T14:43:26+08:00"
+      "updated": "2026-12-03T20:37:42+08:00"
     },
     {
       "id": "T14",

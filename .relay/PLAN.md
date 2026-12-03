@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M3
-- 下一步精确动作：领取 T13，让不透明度与背景模糊真实生效（原版 `mainwindow.cpp` 窗口特效 `Service::onWindowEffectEnabled`、`termwidget.cpp` 的 `setBlendColor` 透明度；本仓 `theme::terminal_background` 已叠加 opacity，需查 dtk-gpui 窗口透明/模糊能力并补齐）。T12 已完成：四光标形状+DECSCUSR、500ms 闪烁与焦点/按键相位、历史行数实时缩容、滚轮 3 行/格与 64/65 上报、备用屏幕 SS3 方向键、Ctrl+滚轮缩放、scroll_on_key；顺带修正配色 RGB→HSLA 误用。
+- 下一步精确动作：领取 T14，对齐终端右键菜单全项（原版 `termwidget.cpp` 的 `contextMenuEvent`/`setupContextMenu` 与 `TerminalDisplay` 菜单项：复制/粘贴/全选/查找/编码/上传下载/打开链接等）。T13 已完成：窗口特效探测（`dtk-gpui::widgets::window_effects`）、opacity 门控与实时刷新、X11 `_KDE_NET_WM_BLUR_BEHIND_REGION` 整窗模糊、设置项按 hasComposite 显隐、`App::open_window` 直开 ARGB 窗口；Xvfb+kwin 实测 40/60/100%、模糊开关、杀掉合成器退化。顺带修复设置对话框 Input 点击不聚焦。
 
 ## 阶段拆解（当前里程碑内，可选）
 
@@ -38,7 +38,7 @@
 - [x] T10 实现进程退出、自动关闭与 keep-open 语义
 - [x] T11 重写搜索：全历史匹配、上一个/下一个回滚定位与高亮
 - [x] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
-- [ ] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
+- [x] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
 - [ ] T14 终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）
 - [ ] T15 字体选择器与字体/字号/行高按原版规则生效
 
@@ -51,6 +51,7 @@
 - 2026-12-03 M3/T10 完成：新增 `terminal::ExitPolicy`（默认自动关闭；`--keep-open` 与 `-e` 保留终端；`-C` 非 keep-open 自动补 `exit`）与 `LaunchOptions`（仅窗口首标签继承 CLI 属性，新标签/分屏默认自动关闭）。退出收尾按原版 `closeSplit`：多分屏只移除该分屏，最后一个终端关标签，最后一个标签关窗口（`close_window_if_empty` + `defer` 关窗）。keep-open 退出按 `Session::done`：0 退出打印 "Press any keys to exit"、非 0 改会话标题，任意键关闭。Xvfb 实测 4 场景（-e/-C/默认 exit/--keep-open+exit），25 项单测与 `check.sh` 通过。已知差异：本仓 `expand_title` 的 `%w` 仍是 cwd（原版 `%w` 是 shell 标题），非 0 退出的标题反馈不可见，留 M4/T16 修。
 - 2026-12-03 M3/T11 完成：搜索改为全历史匹配（`grid.topmost_line..bottommost_line`，含 scrollback），行文本跳过宽字符占位并裁行尾空白；next/prev 按原版方向（上次命中 end/start）并在端点回绕；命中行滚到视口顶部（`-line` 钳制）并设为选区高亮；原版固定大小写敏感，复选框默认勾选。附带修复两个搜索路径阻塞 bug：搜索框 InputEvent 订阅里 `weak.update(MainWindow)` 自更新 panic（改用回调 `&mut self`）；`build_rows` 用绝对行当视口行并跳过负行，滚到历史时整屏空白（改用 `point_to_viewport` 映射）。7 项 search 单测、32 项全量单测、`check.sh` 通过；Xvfb 实测 row 42 回滚、双向回绕、大小写开关。
 - 2026-12-03 M3/T12 完成（`286bd8f`）：光标四形状 0..3 + DECSCUSR 覆盖（`TermConfig.default_cursor_style` + `Term::cursor_style()`）；闪烁 500ms 半周期、按键/焦点重置相位、失焦停闪且方块转描边；历史行数运行时经 `Term::set_options` 缩容；滚轮 3 行/格（gpui `Lines(3)`、方向修正）、程序鼠标模式上报 64/65（legacy+SGR）、备用屏幕模拟 Up/Down 并补 DECCKM SS3、Ctrl+滚轮仅焦点终端缩放、`scroll_on_key`。设置对话框临时状态改为从已保存配置初始化、光标形状改四选一。顺带修正 `Rgb::hsla`/`hsla_from` 把 RGB 当 HSL 的配色 bug。38 项单测 + `check.sh` 通过；Xvfb 实测四形状/闪烁/失焦/历史 5000→100/滚轮 3 行/less/64+65/ctrl 缩放。已知差异：负 history（原版=无限文件历史）按 0 处理；设置对话框 Input 点击不聚焦（穿透到终端，Tab 可用）留 M5。
+- 2026-12-03 M3/T13 完成（dtk-gpui `a885b32` + 本仓 `5aa358e`）：dtk-gpui 新增 `widgets::window_effects`（X11 合成器=`_NET_WM_CM_Sn` 选择所有者、窗口特效=KDE/deepin 模糊 atom；Wayland 视为开启）；`effective_opacity` 特效关闭强制 100%，`sync_window_effects` 每帧同步 surface Blurred/Transparent/Opaque 并按设备像素写整窗 `_KDE_NET_WM_BLUR_BEHIND_REGION`，`ensure_watcher` 500ms 探测。应用侧主/新窗口都走 `App::open_window`（去掉 Root/WindowBorder 的 20px 边距与阴影），根容器按系统圆角裁切、透明时不铺底色；终端背景用 effective_opacity，canvas 不再叠加；设置项按 `hasComposite()` 显隐；modal 截断冒泡 + `dialog_field` 显式聚焦，修复点击 Input 不聚焦。39 项单测 + `check.sh`；Xvfb+kwin（llvmpipe、blurEnabled）实测 40/60% 真实透视与模糊、100% 不透明且清模糊区、取消模糊实时删属性、滑杆实时保存、杀掉合成器 500ms 内退化不透明并隐藏设置项。已知：X11 无合成器时按原版强制不透明；Wayland 行为未实机验证（不阻塞）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
