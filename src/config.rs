@@ -53,6 +53,19 @@ impl ConfigStore {
                     } else {
                         format!("{section}/{key}")
                     };
+                    // DSettings 点号段 [basic.interface.theme] value=… 等价于扁平段
+                    // [basic.interface] theme=…；两份都保留，扁平段优先（原版行为）。
+                    if !section.is_empty()
+                        && section.contains('.')
+                        && !section.contains('/')
+                        && key == "value"
+                    {
+                        if let Some((prefix, last)) = section.rsplit_once('.') {
+                            values
+                                .entry(format!("{prefix}/{last}"))
+                                .or_insert_with(|| value.to_string());
+                        }
+                    }
                     values.insert(full, value.to_string());
                 }
             }
@@ -70,10 +83,18 @@ impl ConfigStore {
 
     pub fn set(&mut self, section: &str, key: &str, value: impl ToString) {
         let value = value.to_string();
+        let canonical = format!("{section}/{key}");
+        // 原版同时维护点号段（[basic.interface.theme] value=…），写设置时一并同步，
+        // 避免扁平段与 DSettings 段不一致；点号段不存在时不新建。
+        let dotted = format!("{section}.{key}/value");
         if value.is_empty() {
-            self.values.remove(&format!("{section}/{key}"));
+            self.values.remove(&canonical);
+            self.values.remove(&dotted);
         } else {
-            self.values.insert(format!("{section}/{key}"), value);
+            self.values.insert(canonical, value.clone());
+            if self.values.contains_key(&dotted) {
+                self.values.insert(dotted, value);
+            }
         }
     }
 
@@ -451,7 +472,6 @@ mod config_compat_tests {
     }
 
     #[test]
-    #[ignore = "T7：DSettings 点号段回写尚未实现"]
     fn config_compat_writes_dotted_section_back() {
         let path = scratch("config-dotted.conf");
         fs::copy(fixture("config.conf"), &path).expect("复制 fixture");
@@ -466,5 +486,35 @@ mod config_compat_tests {
             Some("Dark"),
             "DSettings 点号段应与扁平段同步更新"
         );
+        // 扁平段与点号段必须一致，原版 Qt 界面读点号段、终端读扁平段
+        assert_eq!(reloaded.get("basic.interface", "theme").as_deref(), Some("Dark"));
+    }
+
+    #[test]
+    fn config_compat_reads_dotted_only_section() {
+        let path = scratch("config-dotted-only.conf");
+        fs::write(&path, "[basic.interface.theme]\nvalue=Dark\n").expect("写入样本");
+
+        let store = ConfigStore::load(path);
+        assert_eq!(
+            store.get("basic.interface", "theme").as_deref(),
+            Some("Dark"),
+            "只有点号段时也要能读到扁平键"
+        );
+    }
+
+    #[test]
+    fn config_compat_does_not_create_new_dotted_sections() {
+        let path = scratch("config-no-new-dotted.conf");
+        fs::copy(fixture("config.conf"), &path).expect("复制 fixture");
+
+        let mut store = ConfigStore::load(path.clone());
+        store.set("basic.interface", "font_size", "13");
+        store.save().expect("写回配置");
+
+        let reloaded = ConfigStore::load(path);
+        assert_eq!(reloaded.get("basic.interface", "font_size").as_deref(), Some("13"));
+        // 原版没有为 font_size 写点号段，我们不凭空新增
+        assert!(reloaded.get("basic.interface.font_size", "value").is_none());
     }
 }
