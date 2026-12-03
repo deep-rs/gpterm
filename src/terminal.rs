@@ -1568,7 +1568,11 @@ impl Render for Terminal {
         let rows = self.build_rows(face, font_px, window);
         let selection = self.selection_rects();
         let search = self.search_ranges();
-        let background = theme::terminal_background(&self.scheme, self.settings.opacity);
+        // 原版仅在窗口特效开启时应用不透明度：`setTermOpacity` 在没有
+        // `hasBlurWindow()` 的环境里强制 1.0（termwidget.cpp:1153-1166）。
+        let opacity =
+            dtk_gpui::widgets::window_effects::effective_opacity(self.settings.opacity);
+        let background = theme::terminal_background(&self.scheme, opacity);
         let selection_color = hsla_from([
             self.scheme.colors[4].r,
             self.scheme.colors[4].g,
@@ -1621,7 +1625,8 @@ impl Render for Terminal {
                 bounds
             },
             move |bounds, _, window, cx| {
-                window.paint_quad(fill(bounds, background));
+                // 背景由外层 root div 的 `.bg(background)` 负责：canvas 里再铺
+                // 一层同色会让半透明背景叠加两次（不透明度越叠越深）。
                 // 原版 drawTextFragment 先画光标再画字符（块光标下字符仍以
                 // 前景色覆盖在光标上）；闪烁隐藏相位只跳过光标本身。
                 if show_cursor {

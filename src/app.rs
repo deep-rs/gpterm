@@ -20,9 +20,10 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    SharedString, Styled, WeakEntity, Window, div, hsla, px,
+    AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
+use gpui_kit::Focusable;
 use std::rc::Rc;
 
 /// 原版设置里光标形状 buttongroup 的四个选项（▐ _ | ▂）。
@@ -791,13 +792,16 @@ impl MainWindow {
         // Offset like a freshly launched terminal process would be placed by
         // the WM; otherwise the new window sits pixel-for-pixel behind this
         // one and the menu click appears to do nothing.
-        let result = gpui_kit::open_window(
+        //
+        // 与 main.rs 同一条路径：不经 gpui_kit::open_window 的 Root/WindowBorder，
+        // 否则新窗口会多出 20px 内边距和整面半透明阴影，透明度/圆角与主窗口
+        // 不一致。
+        let result = cx.open_window(
             crate::window_options_with_offset(&settings, 48.0, 48.0),
-            cx,
             |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, window, cx)),
         );
         match result {
-            Ok((handle, _)) => {
+            Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
             Err(_) => self_alert(self, "无法打开新窗口", cx),
@@ -1028,6 +1032,9 @@ impl MainWindow {
 
     fn render_settings_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
+        // 原版按 `hasComposite()` 显隐“不透明度/背景模糊”两项
+        // （service.cpp showHideOpacityAndBlurOptions）。
+        let effects_available = dtk_gpui::widgets::window_effects::has_composite();
         let font_size = self.settings.font_size.to_string();
         let theme_index = self.settings_theme;
         let opacity = match self.inputs.opacity.read(cx).value() {
@@ -1044,9 +1051,9 @@ impl MainWindow {
             .child(
                 div().flex().items_center().gap(px(10.)).child(
                     div().w(px(110.)).child("字体"),
-                ).child(line_edit(&self.inputs.font, cx).w(px(220.)))
+                ).child(dialog_field(&self.inputs.font, 220., cx))
                 .child(div().w(px(60.)).child("字号"))
-                .child(line_edit(&self.inputs.font_size, cx).w(px(60.))),
+                .child(dialog_field(&self.inputs.font_size, 60., cx)),
             )
             .child(
                 div().flex().items_center().gap(px(10.)).child(
@@ -1070,28 +1077,30 @@ impl MainWindow {
                     }),
                 ),
             )
-            .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("不透明度"),
-                ).child(Slider::new(&self.inputs.opacity).length(240.0))
-                .child(format!("{}%", opacity.round() as i32)),
-            )
+            .when(effects_available, |d| {
+                d.child(
+                    div().flex().items_center().gap(px(10.)).child(
+                        div().w(px(110.)).child("不透明度"),
+                    ).child(Slider::new(&self.inputs.opacity).length(240.0))
+                    .child(format!("{}%", opacity.round() as i32)),
+                )
+            })
             .child(
                 div().flex().items_center().gap(px(10.)).child(
                     div().w(px(110.)).child("默认 Shell"),
-                ).child(line_edit(&self.inputs.shell, cx).w(px(300.))),
+                ).child(dialog_field(&self.inputs.shell, 300., cx)),
             )
             .child(
                 div().flex().items_center().gap(px(10.)).child(
                     div().w(px(110.)).child("标签标题"),
-                ).child(line_edit(&self.inputs.tab_title, cx).w(px(160.)))
+                ).child(dialog_field(&self.inputs.tab_title, 160., cx))
                 .child(div().w(px(60.)).child("远程"))
-                .child(line_edit(&self.inputs.remote_title, cx).w(px(160.))),
+                .child(dialog_field(&self.inputs.remote_title, 160., cx)),
             )
             .child(
                 div().flex().items_center().gap(px(10.)).child(
                     div().w(px(110.)).child("历史行数"),
-                ).child(line_edit(&self.inputs.history, cx).w(px(100.)))
+                ).child(dialog_field(&self.inputs.history, 100., cx))
                 .child(div().child(format!("默认字号 {font_size}"))),
             )
             .child(
@@ -1109,14 +1118,17 @@ impl MainWindow {
                             this.auto_copy = *checked;
                             cx.notify();
                         })),
-                ).child(
-                    CheckBox::new("settings-blur").label("背景模糊")
-                        .checked(self.blur_background)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.blur_background = *checked;
-                            cx.notify();
-                        })),
-                ).child(
+                )
+                .when(effects_available, |d| {
+                    d.child(
+                        CheckBox::new("settings-blur").label("背景模糊")
+                            .checked(self.blur_background)
+                            .on_change(cx.listener(|this, checked, _, cx| {
+                                this.blur_background = *checked;
+                                cx.notify();
+                            })),
+                    )
+                }).child(
                     CheckBox::new("settings-ctrl-scroll").label("Ctrl+滚轮缩放")
                         .checked(self.ctrl_scroll_zoom)
                         .on_change(cx.listener(|this, checked, _, cx| {
@@ -1181,11 +1193,11 @@ impl MainWindow {
                     )
                     .child(
                         div().flex().flex_col().gap(px(6.))
-                            .child(line_edit(&self.inputs.server_name, cx).w(px(220.)))
-                            .child(line_edit(&self.inputs.server_address, cx).w(px(220.)))
+                            .child(dialog_field(&self.inputs.server_name, 220., cx))
+                            .child(dialog_field(&self.inputs.server_address, 220., cx))
                             .child(div().flex().gap(px(4.))
-                                .child(line_edit(&self.inputs.server_user, cx).w(px(105.)))
-                                .child(line_edit(&self.inputs.server_port, cx).w(px(60.))))
+                                .child(dialog_field(&self.inputs.server_user, 105., cx))
+                                .child(dialog_field(&self.inputs.server_port, 60., cx)))
                             .child(PushButton::new("server-add", "添加").on_click(cx.listener(|this, _, _, cx| {
                                 this.add_server(cx);
                             }))),
@@ -1236,8 +1248,8 @@ impl MainWindow {
                     )
                     .child(
                         div().flex().flex_col().gap(px(6.))
-                            .child(line_edit(&self.inputs.command_name, cx).w(px(220.)))
-                            .child(line_edit(&self.inputs.command_text, cx).w(px(220.)))
+                            .child(dialog_field(&self.inputs.command_name, 220., cx))
+                            .child(dialog_field(&self.inputs.command_text, 220., cx))
                             .child(PushButton::new("command-add", "添加").on_click(cx.listener(|this, _, _, cx| {
                                 this.add_command(cx);
                             }))),
@@ -1393,6 +1405,10 @@ impl MainWindow {
 
     fn modal(&self, cx: &mut Context<Self>, id: &'static str, content: impl IntoElement) -> AnyElement {
         let panel_bg = cx.dtk_palette().window().to_hsla();
+        // 弹窗是绝对定位叠层：鼠标事件默认还会继续分发给它下面（终端）
+        // 的命中框，点弹窗里的输入框/按钮时终端会同时收到一次点击并把
+        // 焦点抢回去。冒泡到叠层这里截断，弹窗外的内容不再响应
+        // （与菜单 scrim 是同一策略）。
         div()
             .id(id)
             .absolute()
@@ -1403,6 +1419,8 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .bg(hsla(0.0, 0.0, 0.0, 0.42))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .bg(panel_bg)
@@ -1411,6 +1429,23 @@ impl MainWindow {
             )
             .into_any_element()
     }
+}
+
+/// 弹窗里的行编辑：点击时在事件阶段补一次对 `InputState` 的聚焦。
+///
+/// 弹窗叠层下方的终端也会收到同一次点击并抢走焦点（见 `modal()` 的
+/// 冒泡截断），只靠 `Input` 内部的编辑器聚焦不足以稳定拿到文本输入，
+/// 这里统一由外层容器再聚焦一次。输入框本体仍是 `dtk_gpui` 的
+/// `line_edit`，视觉不变。
+fn dialog_field(state: &Entity<InputState>, width: f32, cx: &App) -> impl IntoElement {
+    let state = state.clone();
+    let focus_state = state.clone();
+    div()
+        .w(px(width))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            Focusable::focus_handle(focus_state.read(cx), cx).focus(window, cx);
+        })
+        .child(line_edit(&state, cx).w(px(width)))
 }
 
 fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>) {
@@ -1453,6 +1488,21 @@ fn expand_title(format: &str, title: &str, cwd: &str) -> String {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
+        // 原版窗口特效：不透明度只在特效开启时生效；窗口透明/背景模糊由
+        // mainwindow.cpp 的 setEnableBlurWindow + setTermOpacity 驱动。
+        // 探测任务跟随 Control Center 的窗口特效开关实时刷新。
+        dtk_gpui::widgets::window_effects::ensure_watcher(cx);
+        dtk_gpui::widgets::window_effects::sync_window_effects(
+            window,
+            self.settings.opacity,
+            self.settings.blurred_background,
+        );
+        let transparent =
+            dtk_gpui::widgets::window_effects::window_is_transparent(self.settings.opacity);
+        // 窗口不用 gpui-component 的 WindowBorder 壳（见 main.rs）：根容器自己
+        // 按系统圆角裁切；无合成器时 live_window_radius() 为 0，退化为方角。
+        let window_radius = dtk_gpui::widgets::live_window_radius();
+        let screen_filled = dtk_gpui::widgets::window_is_screen_filled(window, cx);
         let mode = cx.dtk_theme().size_mode();
         let tb_h = dtk_gpui::widgets::titlebar_height_for(mode);
         let tab_h = if matches!(mode, SizeMode::Compact) { 24.0 } else { 36.0 };
@@ -1583,7 +1633,10 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .size_full()
-            .bg(p.window().to_hsla())
+            // 透明终端区域要透出桌面（窗口 surface 已切到 ARGB）：根容器
+            // 不能再铺不透明窗口底色，否则 canvas 的 alpha 被挡在后面。
+            // 标题栏/搜索栏/菜单/对话框各自有不透明底色，不受影响。
+            .when(!transparent, |d| d.bg(p.window().to_hsla()))
             .text_color(p.text().to_hsla())
             .font_family("Noto Sans CJK SC")
             // The listener lives on the window root, not just the titlebar,
@@ -1647,6 +1700,24 @@ impl Render for MainWindow {
             );
         }
         root = root.child(self.render_dialog(window, cx));
-        root.into_any_element()
+        // 顶窗圆角：有合成器时按系统圆角裁切整窗（无合成器 live_window_radius
+        // 为 0），与 DTK DXcb 的 windowRadius 行为一致。
+        if window_radius > 0.0 && !screen_filled {
+            root = root.rounded(px(window_radius as f32)).overflow_hidden();
+        }
+        // gpui-base Root 的 Tab 焦点环由 WindowBorder 一起丢掉（本窗口不挂
+        // Root），这里补回 Tab/Shift-Tab 逐焦点移动；终端聚焦时 Tab 先被
+        // 终端消费（写入 PTY），不会走到这里。
+        root.on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "tab" {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+            }
+        }))
+        .into_any_element()
     }
 }

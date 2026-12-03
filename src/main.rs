@@ -12,7 +12,8 @@ mod theme;
 use crate::config::{Settings, WindowState};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, SharedString, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, px, size,
+    Bounds, SharedString, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, px, size,
 };
 
 pub(crate) fn window_options(settings: &Settings) -> WindowOptions {
@@ -22,8 +23,21 @@ pub(crate) fn window_options(settings: &Settings) -> WindowOptions {
 /// New windows must not land exactly behind the existing one: that makes the
 /// “新建窗口” menu item look like it did nothing. The reference terminal lets
 /// the WM place a fresh process, so offset our in-process window similarly.
-pub(crate) fn window_options_with_offset(_settings: &Settings, dx: f32, dy: f32) -> WindowOptions {
+pub(crate) fn window_options_with_offset(settings: &Settings, dx: f32, dy: f32) -> WindowOptions {
     let state = WindowState::load();
+    // 有合成器时窗口表面保持 ARGB：顶窗四角由根容器圆角裁切透出桌面。
+    // 不透明度 < 100 时终端区域还要靠这层 alpha 混合，模糊由窗管协议处理。
+    let surface_transparent = dtk_gpui::widgets::window_effects::has_composite();
+    let window_background = if surface_transparent
+        && settings.blurred_background
+        && settings.opacity.clamp(20, 100) < 100
+    {
+        WindowBackgroundAppearance::Blurred
+    } else if surface_transparent {
+        WindowBackgroundAppearance::Transparent
+    } else {
+        WindowBackgroundAppearance::Opaque
+    };
     let width = state.width.clamp(610.0, 8192.0) as f32;
     let height = state.height.clamp(300.0, 8192.0) as f32;
     let origin = match (state.x, state.y) {
@@ -41,6 +55,7 @@ pub(crate) fn window_options_with_offset(_settings: &Settings, dx: f32, dy: f32)
             traffic_light_position: None,
         }),
         window_decorations: Some(WindowDecorations::Client),
+        window_background,
         icon: dtk_gpui::icons::render::rasterize_svg(
             include_bytes!("../assets/icons/logo/deepin-terminal.svg"),
             None,
@@ -68,10 +83,15 @@ fn main() {
         dtk_gpui::theme::DtkTheme::init(cx, theme::color_type(&scheme));
         dtk_gpui::icons::DtkIconState::init(cx);
         let options = window_options(&settings);
+        // 直接用 App::open_window，不走 gpui_kit::open_window：后者会再包一层
+        // gpui-base Root + gpui-component WindowState，其中 WindowBorder 给窗口
+        // 加 20px 内边距并在内容背后画半透明阴影——终端透明区域会把阴影透出来
+        // （整面 alpha≈0.33 黑底）。顶窗圆角/阴影由根容器圆角 + 合成器负责
+        // （与 dtk-gpui 的 `WindowFrame::top_level` 同一策略）。
         let cli = cli.clone();
         let settings_for_window = settings.clone();
         let scheme_for_window = scheme.clone();
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.open_window(options, move |window, cx| {
             cx.new(|cx| app::MainWindow::new(&cli, settings_for_window, scheme_for_window, window, cx))
         })
         .expect("failed to open main window");

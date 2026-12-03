@@ -47,7 +47,7 @@
 | 3.5 | 光标形状与闪烁 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs` | ✅ | T12：四形状（方块/下划线/I 型/粗下划线）+ DECSCUSR 覆盖；闪烁半周期 500ms、按键/焦点重置相位、失焦实心（方块转描边）；初始可见。修 RGB→HSLA 误用（光标/文字颜色此前被当 HSL 解释）。Xvfb 四形状 + 闪烁开关 + 失焦实测 |
 | 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | ✅ | T12：启动读 `advanced.scroll.history_size`，设置变更实时 `Term::set_options`（缩小时立即丢弃最旧行）；Xvfb 实测 5000→100 后回滚顶部从 row 1 变为 row 180。负值（原版=无限文件历史）暂按 0 处理，留 M5 |
 | 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs`、`src/keys.rs` | ✅ | T12：一格 3 行（gpui `Lines(3)` 对齐 QScrollBar wheelScrollLines=3）、方向修正；程序鼠标模式上报 64/65（legacy+SGR）；备用屏幕发 Up/Down（支持 DECCKM SS3）；Ctrl+滚轮仅焦点终端缩放、其余忽略；`scroll_on_key` 回到最新输出。Xvfb 实测 3 行/格、less 滚动、64/65 上报、ctrl 缩放 |
-| 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp` | `src/terminal.rs` | 🟡 | 模糊依赖合成器 |
+| 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp`、`service.cpp` | `src/terminal.rs`、`src/main.rs`、`src/app.rs`、`dtk-gpui::widgets::window_effects` | ✅ | T13：窗口特效（合成器 + 窗管模糊协议）开启时按 `basic.interface.opacity` 设置终端背景 alpha，关闭时强制 100%；`blurred_background` 实时写 `_KDE_NET_WM_BLUR_BEHIND_REGION`（整窗），切换不重启生效；设置项按 `hasComposite()` 显隐；启动/新窗口 32 位 ARGB；Xvfb+kwin 实测 40/60/100%、模糊开关、杀掉合成器实时退化为不透明 |
 | 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | — | ⬜ | M3 |
 | 3.10 | 字体选择器 | `settings.cpp`、`utils.cpp` | `src/app.rs` 设置对话框（文本框） | 🟡 | 需换成原版字体选择器 |
 | 3.11 | 编码切换（encodepanel） | `src/encodeplugin/*` | — | ⬜ | M7 |

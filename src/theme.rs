@@ -317,3 +317,18 @@ pub fn terminal_background(s: &ColorScheme, opacity: i32) -> gpui_kit::Hsla {
     hsla.a = (opacity.clamp(20, 100) as f32) / 100.0;
     hsla
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 终端背景 alpha 跟随（已按窗口特效门控的）不透明度，并钳制 20..100。
+    #[test]
+    fn terminal_background_alpha_tracks_opacity() {
+        let scheme = resolve("Dark", "");
+        assert!((terminal_background(&scheme, 100).a - 1.0).abs() < 1e-6);
+        assert!((terminal_background(&scheme, 60).a - 0.6).abs() < 1e-6);
+        assert!((terminal_background(&scheme, 0).a - 0.2).abs() < 1e-6);
+        assert!((terminal_background(&scheme, 130).a - 1.0).abs() < 1e-6);
+    }
+}
