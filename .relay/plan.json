@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:41:16+08:00",
+  "updated": "2026-12-03T16:25:15+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 1
+    "used_rounds": 3
   },
   "milestones": [
     {
@@ -342,7 +342,7 @@
       "id": "T10",
       "title": "实现进程退出、自动关闭与 keep-open 语义",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T1"
       ],
@@ -361,12 +361,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 2,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:25+08:00",
-      "updated": "2026-12-03T14:43:25+08:00"
+      "updated": "2026-12-03T15:49:09+08:00"
     },
     {
       "id": "T11",

@@ -41,7 +41,7 @@
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 3.1 | PTY 创建、shell 启动、`-e` 执行 | `src/views/termwidget.cpp` | `src/terminal.rs`（portable-pty） | 🟡 | |
-| 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs`（`ExitPolicy`）、`src/app.rs`（`handle_child_exit`） | ✅ | T10：默认自动关闭；`-e` 隐含 keep-open；`-C` 非 keep-open 自动补 `exit`；keep-open 打印提示、任意键退出；Xvfb 实测 + 5 项单测。非 0 退出的标题反馈待 M4 的 `%w` 语义修正 |
 | 3.3 | 终端仿真（滚动回看、选区、URL） | `termwidget.cpp`（Qt 内置） | `src/terminal.rs`（alacritty_terminal） | 🟡 | |
 | 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | 🟡 | |
 | 3.5 | 光标形状与闪烁 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
@@ -79,7 +79,7 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | 仅 -e/-w/-t/-h/-v |
+| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | T10 已接入 `-e/--execute`（隐含 keep-open）、`-C/--run-script`、`--keep-open`；`-m/-q` 待 M7 |
 | 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
 | 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
@@ -91,7 +91,7 @@
    - `ConfigStore` 只识别 `[group/key]` 斜杠段，读不到原版 DSettings 点号段；
    - `server-config.conf` 被写成 TOML，原版是 INI 分组 `user@host@port`；
    - 自定义主题读 `custom-theme.conf`，原版是 `customTheme.colorscheme` 且 `expand_theme` 存路径。
-2. **CLI 选项缺失（M7）**：`-m/-C/-q/--keep-open` 未解析。
+2. **CLI 选项缺失（M7）**：`-m/-q` 尚未解析；`-e/-C/--keep-open` 已在 T10 接入（`-e` 隐含 keep-open，与原版一致）。
 3. **DBus/单实例（M7）**：当前多进程各自为政，无法把参数转发给已运行实例。
 4. **终端右键菜单与编码/上传下载（M3/M7）**：尚未实现。
 

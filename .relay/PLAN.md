@@ -29,16 +29,18 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M3
-- 下一步精确动作：领取 T10，实现进程退出、自动关闭与 keep-open 语义（原版参考 `src/views/termwidget.cpp` 的 `termIsIdle`/`closeTerminal`、`src/views/termwidgetpage.cpp` 的 `closeTerm`/`runningTerminalCount`、`src/main/mainwindow.cpp` 的 `hasRunningProcesses` 与 `--keep-open`；先补 `exit_policy` 单测再改 `terminal.rs`/`app.rs`）。
+- 下一步精确动作：领取 T11，重写搜索（全历史匹配、上一个/下一个回滚定位与高亮；原版参考 `src/views/pagesearchbar.cpp` 与 `termwidget.cpp` 的 search/子串匹配、`qtermwidget.cpp` 的 `find()` 方向语义；先补 `search` 单测再改 `terminal.rs`）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T6 建立原版配置 fixtures 与兼容性测试骨架
-- [x] T7 配置解析兼容 DSettings 点号段/斜杠段并保留未知键
-- [x] T8 server-config.conf INI 分组与自定义命令配置双向兼容
-- [x] T9 customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容
+- [x] T10 实现进程退出、自动关闭与 keep-open 语义
+- [ ] T11 重写搜索：全历史匹配、上一个/下一个回滚定位与高亮
+- [ ] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
+- [ ] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
+- [ ] T14 终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）
+- [ ] T15 字体选择器与字体/字号/行高按原版规则生效
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -46,6 +48,7 @@
 - 2026-12-03 用户确认：要做原版配置/数据适配；缺失控件在 dtk-gpui 里补；项目纳入 git，先补工程基线再开发。
 - 2026-12-03 M1 完成：git 基线提交（f9b7629）、文档与 6.6.0 版本（4ac136c）、SPDX 头+零警告+check.sh（第三个提交）；门禁 `scripts/check.sh` 要求零警告、版本三处一致、构建产物不入库；SPDX 头统一为新文件 2026、hold 为 UnionTech Software Technology Co., Ltd.；`.relay/board.*` 为 relay.js 生成物不入库。
 - 2026-12-03 M2 完成：T6–T9 全部 done，16 个单测全过、`check.sh` 通过。配置兼容事实：`config.conf` 扁平段与 DSettings 点号段双读双写；`server-config.conf`/`command-config.conf` 原版 INI 分组；`customTheme.colorscheme` 读写 `[ColorN]/[ColorNIntense]`+`TitleStyle` 并保留未知键；`wininfo-config.conf` 用 `[General] window_width/window_height` 并保留 quake 等未知键。主题语义按原版：`theme` 仅 Light/Dark（其它值归一 Dark 并清空 expand），`expand_theme` 存内置主题名或 customTheme 绝对路径。
+- 2026-12-03 M3/T10 完成：新增 `terminal::ExitPolicy`（默认自动关闭；`--keep-open` 与 `-e` 保留终端；`-C` 非 keep-open 自动补 `exit`）与 `LaunchOptions`（仅窗口首标签继承 CLI 属性，新标签/分屏默认自动关闭）。退出收尾按原版 `closeSplit`：多分屏只移除该分屏，最后一个终端关标签，最后一个标签关窗口（`close_window_if_empty` + `defer` 关窗）。keep-open 退出按 `Session::done`：0 退出打印 "Press any keys to exit"、非 0 改会话标题，任意键关闭。Xvfb 实测 4 场景（-e/-C/默认 exit/--keep-open+exit），25 项单测与 `check.sh` 通过。已知差异：本仓 `expand_title` 的 `%w` 仍是 cwd（原版 `%w` 是 shell 标题），非 0 退出的标题反馈不可见，留 M4/T16 修。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`

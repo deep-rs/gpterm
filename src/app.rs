@@ -7,7 +7,7 @@ use crate::cli::Cli;
 use crate::config::{
     CommandConfig, CommandEntry, ServerConfig, ServerEntry, Settings, WindowState,
 };
-use crate::terminal::{Terminal, TerminalAction};
+use crate::terminal::{ExitDisposition, ExitPolicy, LaunchOptions, Terminal, TerminalAction};
 use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
@@ -155,6 +155,13 @@ impl SplitNode {
         }
     }
 
+    fn contains_pane(&self, pane_id: usize) -> bool {
+        if self.is_pane() {
+            return self.pane_id == pane_id;
+        }
+        self.children.iter().any(|child| child.contains_pane(pane_id))
+    }
+
     fn collect_pane_ids(&self, out: &mut Vec<usize>) {
         if self.is_pane() {
             out.push(self.pane_id);
@@ -211,6 +218,8 @@ pub struct MainWindow {
     active_tab: usize,
     tab_state: Entity<TabBarState>,
     next_pane_id: usize,
+    /// 本窗口句柄：子进程退出后自动关闭最后一个标签时用它移除窗口。
+    window_handle: gpui_kit::AnyWindowHandle,
     maximized: bool,
     /// Windowed geometry kept while maximized, so it is what gets persisted
     /// when the user closes a maximized window.
@@ -312,6 +321,7 @@ impl MainWindow {
             active_tab: 0,
             tab_state,
             next_pane_id: 1,
+            window_handle: window.window_handle(),
             maximized: false,
             restore_bounds: None,
             drag_pending: false,
@@ -335,8 +345,16 @@ impl MainWindow {
             alert_text: String::new(),
             _search_subscription: search_subscription,
         };
-        let command = cli.command.clone().map(|args| args);
-        this.new_tab_with(command, cli.workdir.clone(), cli.title.clone(), window, cx);
+        // 原版只有窗口首标签继承 CLI 的 TermProperties（含 KeepOpen 与 -C 脚本），
+        // 之后新建的标签/分屏一律用默认属性（自动关闭）。
+        let launch = LaunchOptions {
+            command: cli.command.clone(),
+            workdir: cli.workdir.clone(),
+            title: cli.title.clone(),
+            script: cli.script.clone(),
+            exit_policy: ExitPolicy::new(cli.keep_open),
+        };
+        this.new_tab_with(launch, window, cx);
         this
     }
 
@@ -346,9 +364,7 @@ impl MainWindow {
 
     fn create_terminal(
         &mut self,
-        command: Option<Vec<String>>,
-        workdir: Option<String>,
-        title: Option<String>,
+        launch: LaunchOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Terminal> {
@@ -357,24 +373,20 @@ impl MainWindow {
         let pane_id = self.next_pane_id;
         self.next_pane_id += 1;
         let terminal = cx.new(|cx| {
-            Terminal::new(
-                &settings,
-                &scheme,
-                pane_id,
-                command,
-                workdir,
-                title,
-                80,
-                24,
-                window,
-                cx,
-            )
-            .expect("failed to start terminal")
+            Terminal::new(&settings, &scheme, pane_id, launch, 80, 24, window, cx)
+                .expect("failed to start terminal")
         });
         let weak: WeakEntity<Self> = cx.weak_entity();
+        let exit_weak = weak.clone();
         terminal.update(cx, |term, _| {
             term.set_action_handler(Rc::new(move |action, window, cx| {
                 let _ = weak.update(cx, |this, cx| this.handle_terminal_action(action, window, cx));
+            }));
+            // 进程退出后的自动关闭：原版 finished → onTermClosed → closeSplit。
+            term.set_exit_handler(Rc::new(move |pane_id, exit_code, cx| {
+                let _ = exit_weak.update(cx, |this, cx| {
+                    this.handle_child_exit(pane_id, exit_code, cx)
+                });
             }));
         });
         Terminal::start_reader(&terminal, window, cx);
@@ -383,13 +395,11 @@ impl MainWindow {
 
     fn new_tab_with(
         &mut self,
-        command: Option<Vec<String>>,
-        workdir: Option<String>,
-        title: Option<String>,
+        launch: LaunchOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let terminal = self.create_terminal(command, workdir, title, window, cx);
+        let terminal = self.create_terminal(launch, window, cx);
         let tab = TabState {
             title: terminal.read(cx).display_title(),
             root: SplitNode::pane(terminal.read(cx).pane_id, terminal),
@@ -401,7 +411,7 @@ impl MainWindow {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_tab_with(None, None, None, window, cx);
+        self.new_tab_with(LaunchOptions::default(), window, cx);
     }
 
     fn split_active(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -409,7 +419,7 @@ impl MainWindow {
             self.new_tab(window, cx);
             return;
         }
-        let terminal = self.create_terminal(None, None, None, window, cx);
+        let terminal = self.create_terminal(LaunchOptions::default(), window, cx);
         let pane_id = terminal.read(cx).pane_id;
         let tab = &mut self.tabs[self.active_tab];
         tab.root.split_active(vertical, SplitNode::pane(pane_id, terminal));
@@ -436,6 +446,7 @@ impl MainWindow {
         }
         self.sync_tab_state(cx);
         cx.notify();
+        self.close_window_if_empty(cx);
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -451,11 +462,76 @@ impl MainWindow {
             term.update(cx, |term, _| term.kill());
         }
         self.tabs.remove(index);
-        if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
-            self.active_tab = self.tabs.len() - 1;
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len().saturating_sub(1);
         }
         self.sync_tab_state(cx);
         cx.notify();
+        self.close_window_if_empty(cx);
+    }
+
+    /// 最后一个标签页移除后关闭窗口（原版 `closeTab` 末尾的 `close()`）。
+    /// 事件回调执行时窗口正被借用（`update_window` 会拿不到窗口），因此用
+    /// `defer` 排到本次更新之后再关；GPUI 在最后一个窗口移除后自动退出。
+    fn close_window_if_empty(&mut self, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty() {
+            return;
+        }
+        let handle = self.window_handle;
+        let restore_bounds = self.restore_bounds;
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, move |_, window, _| {
+                save_window_state(restore_bounds.unwrap_or_else(|| window.bounds()));
+                window.remove_window();
+            });
+        });
+    }
+
+    /// 子进程退出且策略为自动关闭时的收尾，等价原版
+    /// `TermWidgetPage::onTermClosed → closeSplit`：页面还有分屏就只移除该分屏；
+    /// 否则关闭标签；最后一个标签则关闭窗口。keep-open 终端不会走到这里。
+    fn handle_child_exit(
+        &mut self,
+        pane_id: usize,
+        _exit_code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.root.contains_pane(pane_id))
+        else {
+            return;
+        };
+        let pane_count = self.tabs[tab_index].root.pane_count();
+        match ExitDisposition::for_counts(pane_count, self.tabs.len()) {
+            ExitDisposition::RemovePane => {
+                self.tabs[tab_index].root.remove_pane(pane_id);
+                self.sync_tab_state(cx);
+                cx.notify();
+            }
+            ExitDisposition::CloseTab => {
+                self.tabs.remove(tab_index);
+                if tab_index < self.active_tab {
+                    self.active_tab -= 1;
+                } else if self.active_tab >= self.tabs.len() {
+                    self.active_tab = self.tabs.len().saturating_sub(1);
+                }
+                self.sync_tab_state(cx);
+                cx.notify();
+            }
+            ExitDisposition::CloseWindow => {
+                self.tabs.remove(tab_index);
+                self.close_window_if_empty(cx);
+            }
+        }
+    }
+
+    /// 关窗时持久化几何，保持与原版 `wininfo-config.conf` 的读写一致。
+    fn save_window_state(&self, window: &Window) {
+        save_window_state(self.restore_bounds.unwrap_or_else(|| window.bounds()));
     }
 
     fn sync_tab_state(&self, cx: &mut Context<Self>) {
@@ -747,7 +823,15 @@ impl MainWindow {
             format!("{}@{}", server.user, server.address)
         };
         let command = vec!["ssh".to_string(), "-p".to_string(), port.to_string(), target];
-        self.new_tab_with(Some(command), None, Some(server.name), window, cx);
+        self.new_tab_with(
+            LaunchOptions {
+                command: Some(command),
+                title: Some(server.name),
+                ..LaunchOptions::default()
+            },
+            window,
+            cx,
+        );
         self.dialog = None;
     }
 
@@ -760,7 +844,15 @@ impl MainWindow {
             return;
         };
         let command = vec!["/bin/bash".to_string(), "-lc".to_string(), entry.command];
-        self.new_tab_with(Some(command), None, Some(entry.name), window, cx);
+        self.new_tab_with(
+            LaunchOptions {
+                command: Some(command),
+                title: Some(entry.name),
+                ..LaunchOptions::default()
+            },
+            window,
+            cx,
+        );
         self.dialog = None;
     }
 
@@ -1314,6 +1406,17 @@ fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>
     cx.notify();
 }
 
+/// 持久化窗口尺寸（原版不保存坐标，x/y 仅供内存与 M4 参考）。
+fn save_window_state(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) {
+    WindowState {
+        width: bounds.size.width.as_f32() as f64,
+        height: bounds.size.height.as_f32() as f64,
+        x: Some(bounds.origin.x.as_f32() as f64),
+        y: Some(bounds.origin.y.as_f32() as f64),
+    }
+    .save();
+}
+
 fn term_handle(this: &MainWindow) -> Entity<Terminal> {
     this.active_terminal().expect("no active terminal")
 }
@@ -1403,18 +1506,7 @@ impl Render for MainWindow {
             .on_close({
                 let weak = weak.clone();
                 move |window, cx| {
-                    let bounds = weak
-                        .update(cx, |this, _cx| {
-                            this.restore_bounds.unwrap_or_else(|| window.bounds())
-                        })
-                        .unwrap_or_else(|_| window.bounds());
-                    WindowState {
-                        width: bounds.size.width.as_f32() as f64,
-                        height: bounds.size.height.as_f32() as f64,
-                        x: Some(bounds.origin.x.as_f32() as f64),
-                        y: Some(bounds.origin.y.as_f32() as f64),
-                    }
-                    .save();
+                    let _ = weak.update(cx, |this, _cx| this.save_window_state(window));
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = false;
                         this.dialog = None;

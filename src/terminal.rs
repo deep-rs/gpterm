@@ -64,6 +64,106 @@ pub enum TerminalAction {
 
 type ActionHandler = Rc<dyn Fn(TerminalAction, &mut Window, &mut App)>;
 
+/// 子进程退出且终端需要自动关闭时的回调：由窗口移除分屏/标签/窗口。
+type ExitHandler = Rc<dyn Fn(usize, Option<i32>, &mut App)>;
+
+/// 终端的启动参数。原版把 CLI 选项装进 `TermProperties`，只有窗口首标签
+/// 带上 CLI 属性；新建标签/分屏一律用默认值（自动关闭）。
+#[derive(Clone, Debug, Default)]
+pub struct LaunchOptions {
+    pub command: Option<Vec<String>>,
+    pub workdir: Option<String>,
+    pub title: Option<String>,
+    /// 原版 `-C/--run-script`：shell 启动后送入的脚本内容。
+    pub script: Option<String>,
+    pub exit_policy: ExitPolicy,
+}
+
+/// 子进程退出后的处理策略，对应原版 `KeepOpen` 属性与 `Session::_autoClose`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExitPolicy {
+    /// `--keep-open`/`-e` 置位：进程退出后终端保留，按任意键才关闭。
+    pub keep_open: bool,
+}
+
+/// 自动关闭时，退出终端在窗口中的收尾方式（原版 `closeSplit` 分支）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitDisposition {
+    /// 页面还有其他分屏：只移除退出的分屏。
+    RemovePane,
+    /// 页面只有这一个终端：关闭标签页。
+    CloseTab,
+    /// 这是最后一个标签页：关闭窗口。
+    CloseWindow,
+}
+
+/// keep-open 时进程退出后的界面反馈（原版 `Session::done`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExitFeedback {
+    /// 自动关闭：直接进入窗口收尾。
+    AutoClose,
+    /// 非 0 退出：原版把会话标题改为退出状态，不打印提示。
+    Title(String),
+    /// 正常退出：原版在终端里打印改为按键退出的提示。
+    Hint(&'static str),
+}
+
+impl ExitPolicy {
+    pub fn new(keep_open: bool) -> Self {
+        Self { keep_open }
+    }
+
+    /// 原版 `setAutoClose(!KeepOpen)`。
+    pub fn auto_close(self) -> bool {
+        !self.keep_open
+    }
+
+    /// 原版 `-C`：脚本后补换行；非 keep-open 时再补 `exit`，让 shell 结束以触发自动关闭。
+    pub fn script_payload(self, script: &str) -> String {
+        let mut payload = String::from(script);
+        payload.push('\n');
+        if self.auto_close() {
+            payload.push_str("exit\n");
+        }
+        payload
+    }
+
+    /// 退出后按原版逻辑决定收尾方式；`None` 表示 keep-open，保持终端。
+    /// 应用端只在自动关闭终端上调用，单测覆盖 keep-open 分支。
+    #[allow(dead_code)]
+    pub fn disposition(self, pane_count: usize, tab_count: usize) -> Option<ExitDisposition> {
+        if self.keep_open {
+            return None;
+        }
+        Some(ExitDisposition::for_counts(pane_count, tab_count))
+    }
+
+    pub fn feedback(self, title: &str, exit_code: Option<i32>) -> ExitFeedback {
+        if self.auto_close() {
+            return ExitFeedback::AutoClose;
+        }
+        match exit_code {
+            Some(code) if code != 0 => ExitFeedback::Title(format!(
+                "Session '{title}' exited with status {code}."
+            )),
+            // 原版源码串未翻译，zh_CN 下同样显示英文（translations/*.ts 为 unfinished）。
+            _ => ExitFeedback::Hint("Press any keys to exit"),
+        }
+    }
+}
+
+impl ExitDisposition {
+    pub fn for_counts(pane_count: usize, tab_count: usize) -> Self {
+        if pane_count > 1 {
+            ExitDisposition::RemovePane
+        } else if tab_count > 1 {
+            ExitDisposition::CloseTab
+        } else {
+            ExitDisposition::CloseWindow
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Notice {
     Title(String),
@@ -168,6 +268,12 @@ pub struct Terminal {
     history_size: usize,
     exited: bool,
     exit_code: Option<i32>,
+    /// 退出处理只执行一次（`process`/EOF/写失败都可能先看到退出）。
+    exit_notified: bool,
+    /// keep-open 下进程已退出，按任意键关闭本终端。
+    waiting_close: bool,
+    exit_policy: ExitPolicy,
+    exit_handler: Option<ExitHandler>,
 
     pub settings: Settings,
     pub scheme: ColorScheme,
@@ -196,14 +302,19 @@ impl Terminal {
         settings: &Settings,
         scheme: &ColorScheme,
         pane_id: usize,
-        command: Option<Vec<String>>,
-        workdir: Option<String>,
-        title: Option<String>,
+        launch: LaunchOptions,
         cols: usize,
         rows: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Self> {
+        let LaunchOptions {
+            command,
+            workdir,
+            title,
+            script,
+            exit_policy,
+        } = launch;
         let cols = cols.max(2);
         let rows = rows.max(2);
         let pty_size = PtySize {
@@ -294,6 +405,10 @@ impl Terminal {
             history_size: settings.history_size,
             exited: false,
             exit_code: None,
+            exit_notified: false,
+            waiting_close: false,
+            exit_policy,
+            exit_handler: None,
             settings: settings.clone(),
             scheme: scheme.clone(),
             pane_id,
@@ -319,8 +434,18 @@ impl Terminal {
         };
         let mut this = this;
         this.start_blink(window, cx);
+        // 原版 TermWidget 构造末尾把 `-C` 脚本直接送入终端；非 keep-open 时
+        // payload 里已带 `exit`，脚本跑完即触发自动关闭。
+        if let Some(script) = script {
+            let payload = exit_policy.script_payload(&script);
+            this.write(payload.as_bytes());
+        }
         this.focus_handle.focus(window, cx);
         Ok(this)
+    }
+
+    pub fn set_exit_handler(&mut self, handler: ExitHandler) {
+        self.exit_handler = Some(handler);
     }
 
     fn font_px(size: i32) -> f32 {
@@ -344,7 +469,7 @@ impl Terminal {
                         if !ended {
                             this.process(&bytes, cx);
                         } else {
-                            this.exited = true;
+                            this.mark_exited(cx);
                         }
                         cx.notify();
                     });
@@ -456,6 +581,48 @@ impl Terminal {
         {
             self.term.scroll_display(Scroll::Bottom);
         }
+        if self.exited {
+            self.mark_exited(cx);
+        }
+    }
+
+    /// 进程退出只处理一次。自动关闭交给窗口回调做 `closeSplit` 收尾；
+    /// keep-open 按原版保留终端：非 0 退出改标题，正常退出打印按键提示，
+    /// 之后任意按键关闭（原版 `Session::almostFinished` 的按键连接）。
+    fn mark_exited(&mut self, cx: &mut Context<Self>) {
+        if self.exit_notified {
+            return;
+        }
+        self.exit_notified = true;
+        self.exited = true;
+        if self.exit_code.is_none() {
+            if let Some(child) = self.child.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    self.exit_code = Some(status.exit_code() as i32);
+                }
+            }
+        }
+        match self.exit_policy.feedback(&self.display_title(), self.exit_code) {
+            ExitFeedback::AutoClose => {
+                if let Some(handler) = self.exit_handler.clone() {
+                    handler(self.pane_id, self.exit_code, cx);
+                }
+            }
+            ExitFeedback::Title(title) => {
+                self.waiting_close = true;
+                if self.initial_title.is_none() {
+                    self.title = title;
+                }
+                cx.notify();
+            }
+            ExitFeedback::Hint(hint) => {
+                self.waiting_close = true;
+                // 原版 `Session::sendText` 把提示写进终端显示而不是 shell。
+                self.parser
+                    .advance(&mut self.term, format!("\n{hint}").as_bytes());
+                cx.notify();
+            }
+        }
     }
 
     fn write(&mut self, data: &[u8]) {
@@ -543,8 +710,11 @@ impl Terminal {
     pub fn kill(&mut self) {
         if let Some(child) = self.child.as_mut() {
             let _ = child.kill();
-            self.exited = true;
         }
+        self.exited = true;
+        // 主动关闭由窗口负责移除，不再走退出策略（原版 `_wantedClose`）。
+        self.exit_notified = true;
+        self.waiting_close = false;
     }
 
     pub fn set_search(&mut self, query: String, case_sensitive: bool, cx: &mut Context<Self>) {
@@ -730,6 +900,13 @@ impl Terminal {
         let keystroke = &event.keystroke;
         window.prevent_default();
         cx.stop_propagation();
+
+        if self.waiting_close {
+            // keep-open 下进程已退出：任意键关闭本终端（原版 keyPressedSignal →
+            // Session::finished → onTermClosed）。
+            self.action(TerminalAction::ClosePane, window, cx);
+            return;
+        }
 
         if self.matches("terminal/copy", keystroke) {
             self.copy_selection(cx);
@@ -1476,4 +1653,72 @@ fn hostname() -> String {
 pub fn term_viewport_row<T>(term: &Term<T>, point: TermPoint) -> Option<usize> {
     let p = alacritty_terminal::term::point_to_viewport(term.grid().display_offset(), point)?;
     Some(p.line)
+}
+
+#[cfg(test)]
+mod exit_policy_tests {
+    use super::{ExitDisposition, ExitFeedback, ExitPolicy};
+
+    #[test]
+    fn exit_policy_defaults_to_auto_close() {
+        let policy = ExitPolicy::default();
+        assert!(policy.auto_close());
+        assert!(!policy.keep_open);
+    }
+
+    #[test]
+    fn exit_policy_keep_open_keeps_terminal() {
+        let policy = ExitPolicy::new(true);
+        assert!(!policy.auto_close());
+        // 单分屏、单标签也不收尾：原版 keep-open 等按键。
+        assert_eq!(policy.disposition(1, 1), None);
+        assert_eq!(policy.disposition(2, 3), None);
+    }
+
+    #[test]
+    fn exit_policy_auto_close_disposition_matches_close_split() {
+        let policy = ExitPolicy::new(false);
+        // 页面还有分屏：只移除该分屏。
+        assert_eq!(policy.disposition(2, 1), Some(ExitDisposition::RemovePane));
+        assert_eq!(policy.disposition(3, 4), Some(ExitDisposition::RemovePane));
+        // 页面最后一个终端、还有其它标签：关闭标签。
+        assert_eq!(policy.disposition(1, 2), Some(ExitDisposition::CloseTab));
+        // 最后一个标签：关闭窗口。
+        assert_eq!(policy.disposition(1, 1), Some(ExitDisposition::CloseWindow));
+    }
+
+    #[test]
+    fn exit_policy_script_appends_exit_unless_keep_open() {
+        assert_eq!(
+            ExitPolicy::new(false).script_payload("echo hi"),
+            "echo hi\nexit\n"
+        );
+        assert_eq!(
+            ExitPolicy::new(true).script_payload("echo hi"),
+            "echo hi\n"
+        );
+    }
+
+    #[test]
+    fn exit_policy_feedback_matches_session_done() {
+        // 自动关闭：直接 finished，无提示。
+        assert_eq!(
+            ExitPolicy::new(false).feedback("Terminal", Some(1)),
+            ExitFeedback::AutoClose
+        );
+        // keep-open + 非 0：原版改会话标题，含退出码。
+        assert_eq!(
+            ExitPolicy::new(true).feedback("Terminal", Some(2)),
+            ExitFeedback::Title("Session 'Terminal' exited with status 2.".to_string())
+        );
+        // keep-open + 0/未知：打印按键退出提示。
+        assert_eq!(
+            ExitPolicy::new(true).feedback("Terminal", Some(0)),
+            ExitFeedback::Hint("Press any keys to exit")
+        );
+        assert_eq!(
+            ExitPolicy::new(true).feedback("Terminal", None),
+            ExitFeedback::Hint("Press any keys to exit")
+        );
+    }
 }
