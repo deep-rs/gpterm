@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:39:25+08:00",
+  "updated": "2026-12-03T15:41:16+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -32,7 +32,7 @@
       "id": "M3",
       "title": "终端核心行为对齐",
       "acceptance": "TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。",
-      "status": "todo"
+      "status": "active"
     },
     {
       "id": "M4",
