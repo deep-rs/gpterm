@@ -7,7 +7,9 @@ use crate::cli::Cli;
 use crate::config::{
     CommandConfig, CommandEntry, ServerConfig, ServerEntry, Settings, WindowState,
 };
-use crate::terminal::{ExitDisposition, ExitPolicy, LaunchOptions, Terminal, TerminalAction};
+use crate::terminal::{
+    ExitDisposition, ExitPolicy, LaunchOptions, MenuContext, Terminal, TerminalAction,
+};
 use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
@@ -28,6 +30,10 @@ use std::rc::Rc;
 
 /// 原版设置里光标形状 buttongroup 的四个选项（▐ _ | ▂）。
 const CURSOR_SHAPE_LABELS: [&str; 4] = ["▐ 方块", "_ 下划线", "| I 型", "▂ 粗下划线"];
+
+/// 原版 `MAXWIDGETCOUNT`（src/main/windowsmanager.h）：达到上限后右键菜单
+/// 的新建标签页/分屏项置灰。原版是跨窗口全局计数，这里按窗口内终端数近似。
+const MAX_TERMINAL_COUNT: usize = 190;
 
 #[derive(Clone)]
 enum DialogKind {
@@ -176,6 +182,17 @@ impl SplitNode {
         }
     }
 
+    /// 是否有终端的右键菜单处于展开状态：窗口侧据此临时放开 overflow
+    /// 裁切，让菜单可以盖到标题栏区域。
+    fn any_context_menu_open(&self, cx: &App) -> bool {
+        if self.is_pane() {
+            return self.terminal.read(cx).context_menu_open();
+        }
+        self.children
+            .iter()
+            .any(|child| child.any_context_menu_open(cx))
+    }
+
     /// Keeps only the active pane, removing all siblings in this subtree.
     fn keep_only_active(&mut self) {
         if self.is_pane() {
@@ -222,6 +239,9 @@ pub struct MainWindow {
     active_tab: usize,
     tab_state: Entity<TabBarState>,
     next_pane_id: usize,
+    /// 每个终端的右键菜单上下文句柄（pane_id → 共享单元）。分屏树变化时
+    /// 直接写入，不借用终端实体（避免 double-lease）。
+    menu_contexts: std::collections::HashMap<usize, Rc<std::cell::Cell<MenuContext>>>,
     /// 本窗口句柄：子进程退出后自动关闭最后一个标签时用它移除窗口。
     window_handle: gpui_kit::AnyWindowHandle,
     maximized: bool,
@@ -332,6 +352,7 @@ impl MainWindow {
             active_tab: 0,
             tab_state,
             next_pane_id: 1,
+            menu_contexts: std::collections::HashMap::new(),
             window_handle: window.window_handle(),
             maximized: false,
             restore_bounds: None,
@@ -365,6 +386,7 @@ impl MainWindow {
             title: cli.title.clone(),
             script: cli.script.clone(),
             exit_policy: ExitPolicy::new(cli.keep_open),
+            remote: false,
         };
         this.new_tab_with(launch, window, cx);
         this
@@ -388,6 +410,9 @@ impl MainWindow {
             Terminal::new(&settings, &scheme, pane_id, launch, 80, 24, window, cx)
                 .expect("failed to start terminal")
         });
+        // 右键菜单上下文句柄：分屏树变化时由窗口侧直接写入共享单元。
+        self.menu_contexts
+            .insert(pane_id, terminal.read(cx).menu_context_handle());
         let weak: WeakEntity<Self> = cx.weak_entity();
         let exit_weak = weak.clone();
         terminal.update(cx, |term, _| {
@@ -546,7 +571,8 @@ impl MainWindow {
         save_window_state(self.restore_bounds.unwrap_or_else(|| window.bounds()));
     }
 
-    fn sync_tab_state(&self, cx: &mut Context<Self>) {
+    fn sync_tab_state(&mut self, cx: &mut Context<Self>) {
+        self.sync_menu_context(cx);
         let items: Vec<TabItem> = self
             .tabs
             .iter()
@@ -558,6 +584,32 @@ impl MainWindow {
             state.selected = selected;
             cx.notify();
         });
+    }
+
+    /// 把分屏层级/方向与终端总数写进每个终端的共享上下文，供右键菜单
+    /// 决定分屏项显隐、“关闭其他工作区”与终端数上限置灰。
+    fn sync_menu_context(&mut self, _cx: &mut Context<Self>) {
+        let mut total = 0;
+        for tab in &self.tabs {
+            total += tab.root.pane_count();
+        }
+        let can_create = total < MAX_TERMINAL_COUNT;
+        let mut live = Vec::new();
+        for tab in &self.tabs {
+            let pane_count = tab.root.pane_count();
+            sync_node_menu_context(
+                &tab.root,
+                1,
+                None,
+                pane_count,
+                can_create,
+                &self.menu_contexts,
+                &mut live,
+            );
+        }
+        // 关闭的分屏/标签从映射里清掉。
+        self.menu_contexts
+            .retain(|pane_id, _| live.contains(pane_id));
     }
 
     fn refresh_titles(&mut self, cx: &mut Context<Self>) {
@@ -685,6 +737,8 @@ impl MainWindow {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.root.focus_pane(pane_id);
                 }
+                // 当前工作区切换后标签标题跟随；菜单上下文重算。
+                self.sync_tab_state(cx);
                 cx.notify();
             }
             TerminalAction::FocusPaneRelative(delta) => {
@@ -765,6 +819,26 @@ impl MainWindow {
                 cx.focus_view(&self.search_input, window);
                 cx.notify();
             }
+            // 原版 customContextMenuCall 里的 `showPlugin(PLUGIN_TYPE_NONE)`：
+            // 右键终端时收起搜索栏（只隐藏，不清空查询/高亮，与
+            // SearchBar_FocusOut 一致），焦点已由终端侧 setFocus 抢回。
+            TerminalAction::ContextMenuRequested => {
+                if self.search_open {
+                    self.search_open = false;
+                    cx.notify();
+                }
+            }
+            // 编码面板与 sz/rz 传输是 M7 的范围：右键菜单入口先与原版一致，
+            // 点击给出明确反馈而不是静默无响应。
+            TerminalAction::OpenEncoding => {
+                self_alert(self, "编码切换功能尚未实现", cx);
+            }
+            TerminalAction::UploadFile => {
+                self_alert(self, "远程文件上传功能尚未实现", cx);
+            }
+            TerminalAction::DownloadFile => {
+                self_alert(self, "远程文件下载功能尚未实现", cx);
+            }
             TerminalAction::OpenSettings => {
                 self.dialog = Some(DialogKind::Settings);
                 cx.notify();
@@ -842,6 +916,9 @@ impl MainWindow {
             LaunchOptions {
                 command: Some(command),
                 title: Some(server.name),
+                // 远程管理发起的会话（原版 remoteManagementPlugin 里
+                // `setIsConnectRemote(true)`）：右键菜单提供上传/下载。
+                remote: true,
                 ..LaunchOptions::default()
             },
             window,
@@ -1009,14 +1086,16 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if node.is_pane() {
-            return div()
+            let mut wrapper = div()
                 .flex()
                 .flex_1()
                 .min_w(px(0.))
-                .min_h(px(0.))
-                .overflow_hidden()
-                .child(node.terminal.clone())
-                .into_any_element();
+                .min_h(px(0.));
+            // 右键菜单展开时放开裁切，让菜单可以越过终端区顶端。
+            if !node.terminal.read(cx).context_menu_open() {
+                wrapper = wrapper.overflow_hidden();
+            }
+            return wrapper.child(node.terminal.clone()).into_any_element();
         }
         let mut container = div().flex_1().min_w(px(0.)).min_h(px(0.)).gap(px(1.));
         if node.vertical {
@@ -1454,6 +1533,43 @@ fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>
     cx.notify();
 }
 
+/// 递归写入右键菜单上下文：`layer` 从 1（未分屏）开始，`parent_vertical`
+/// 只在第 2 层有意义（原版 `getTermLayer()` 只看页面级分割器方向）。
+/// 用共享句柄写入，不借用终端实体。
+fn sync_node_menu_context(
+    node: &SplitNode,
+    layer: usize,
+    parent_vertical: Option<bool>,
+    pane_count: usize,
+    can_create: bool,
+    contexts: &std::collections::HashMap<usize, Rc<std::cell::Cell<MenuContext>>>,
+    live: &mut Vec<usize>,
+) {
+    if node.is_pane() {
+        live.push(node.pane_id);
+        if let Some(context) = contexts.get(&node.pane_id) {
+            context.set(MenuContext {
+                pane_count,
+                layer,
+                parent_vertical: if layer == 2 { parent_vertical } else { None },
+                can_create,
+            });
+        }
+        return;
+    }
+    for child in &node.children {
+        sync_node_menu_context(
+            child,
+            layer + 1,
+            Some(node.vertical),
+            pane_count,
+            can_create,
+            contexts,
+            live,
+        );
+    }
+}
+
 /// 持久化窗口尺寸（原版不保存坐标，x/y 仅供内存与 M4 参考）。
 fn save_window_state(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) {
     WindowState {
@@ -1655,16 +1771,21 @@ impl Render for MainWindow {
         if self.search_open {
             root = root.child(self.render_search_bar(cx));
         }
-        root = root.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w(px(0.))
-                .min_h(px(0.))
-                .relative()
-                .overflow_hidden()
-                .child(panes),
-        );
+        // 终端右键菜单展开时本层不能裁切：菜单比终端区高时允许盖到标题栏。
+        let any_context_menu = self
+            .tabs
+            .iter()
+            .any(|tab| tab.root.any_context_menu_open(cx));
+        let mut content = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .relative();
+        if !any_context_menu {
+            content = content.overflow_hidden();
+        }
+        root = root.child(content.child(panes));
         if self.menu_open {
             // Transparent full-window scrim behind the popup: it swallows
             // every pointer event so the terminal/dialogs underneath never

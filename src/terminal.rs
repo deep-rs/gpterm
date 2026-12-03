@@ -12,7 +12,7 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{
-    ClearMode, Color, CursorShape as VteCursorShape, CursorStyle as VteCursorStyle, Handler,
+    Color, CursorShape as VteCursorShape, CursorStyle as VteCursorStyle,
     NamedColor, Processor, Rgb as VteRgb,
 };
 use anyhow::{Context as _, Result};
@@ -25,7 +25,10 @@ use gpui_kit::{
     UnderlineStyle, Window, canvas, div, fill, font, hsla, px, size,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use regex::Regex;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -53,6 +56,14 @@ pub enum TerminalAction {
     ToggleFullscreen,
     RenameTab,
     OpenFind,
+    /// 终端右键菜单即将弹出：原版 `customContextMenuCall` 里的
+    /// `showPlugin(PLUGIN_TYPE_NONE)`，窗口侧收起搜索栏等插件面板。
+    ContextMenuRequested,
+    /// 右键菜单“编码”：打开编码面板（M7 实现具体切换）。
+    OpenEncoding,
+    /// 右键菜单“上传文件/下载文件”：仅远端会话出现（M7 接入 sz/rz）。
+    UploadFile,
+    DownloadFile,
     /// 由 M5 的设置快捷键构造。
     #[allow(dead_code)]
     OpenSettings,
@@ -79,6 +90,9 @@ pub struct LaunchOptions {
     /// 原版 `-C/--run-script`：shell 启动后送入的脚本内容。
     pub script: Option<String>,
     pub exit_policy: ExitPolicy,
+    /// 由远程管理面板发起的会话（原版 `setIsConnectRemote(true)`）：
+    /// 决定右键菜单是否提供上传/下载入口。
+    pub remote: bool,
 }
 
 /// 子进程退出后的处理策略，对应原版 `KeepOpen` 属性与 `Session::_autoClose`。
@@ -171,6 +185,403 @@ impl ExitDisposition {
 struct SearchMatch {
     start: TermPoint,
     end: TermPoint,
+}
+
+/// 终端右键菜单需要的窗口侧上下文：由 `MainWindow` 在分屏树变化时写入。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuContext {
+    /// 同一标签页内的终端数（原版 `parentPage()->getTerminalCount()`）。
+    pub pane_count: usize,
+    /// 终端在标签页分屏树中的层级（原版 `TermWidget::getTermLayer()`）：
+    /// 1 = 页面里只有一个终端，2 = 页面级分屏的子项，更深的分屏不再提供分屏项。
+    pub layer: usize,
+    /// `layer == 2` 时父分割器的方向：`true` = 左右排列（原版 `Qt::Horizontal`），
+    /// `false` = 上下排列（原版 `Qt::Vertical`）。
+    pub parent_vertical: Option<bool>,
+    /// 原版 `Service::isCountEnable()`：未达终端数上限时“新建标签页/分屏”可用。
+    pub can_create: bool,
+}
+
+impl Default for MenuContext {
+    fn default() -> Self {
+        Self {
+            pane_count: 1,
+            layer: 1,
+            parent_vertical: None,
+            can_create: true,
+        }
+    }
+}
+
+/// 右键落点上的链接热区（原版 `UrlFilter::HotSpot`）：决定菜单顶部是否出现
+/// “打开链接/复制链接”（邮箱为“发送邮件到.../复制邮箱地址”）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkHotspot {
+    text: String,
+    email: bool,
+}
+
+impl LinkHotspot {
+    /// 原版 `UrlFilter::HotSpot::activate`：无协议的 `www.` 补 `http://`，
+    /// 邮箱补 `mailto:`。
+    fn target(&self) -> String {
+        if self.email {
+            format!("mailto:{}", self.text)
+        } else if self.text.contains("://") {
+            self.text.clone()
+        } else {
+            format!("http://{}", self.text)
+        }
+    }
+}
+
+/// 右键菜单动作 id：菜单项随选区/分屏/远端状态增减，用固定 id 派发，
+/// 不能依赖位置下标（原版靠 `QAction` 对象区分）。
+mod menu_action {
+    pub const LINK_OPEN: usize = 1;
+    pub const LINK_COPY: usize = 2;
+    pub const COPY: usize = 3;
+    pub const PASTE: usize = 4;
+    pub const OPEN_FILE: usize = 5;
+    pub const OPEN_FILE_MANAGER: usize = 6;
+    pub const SPLIT_HORIZONTAL: usize = 7;
+    pub const SPLIT_VERTICAL: usize = 8;
+    pub const CLOSE_WORKSPACE: usize = 9;
+    pub const CLOSE_OTHER_WORKSPACES: usize = 10;
+    pub const NEW_TAB: usize = 11;
+    pub const FULLSCREEN: usize = 12;
+    pub const FIND: usize = 13;
+    pub const SEARCH_BING: usize = 14;
+    pub const SEARCH_BAIDU: usize = 15;
+    pub const SEARCH_GITHUB: usize = 16;
+    pub const SEARCH_STACK_OVERFLOW: usize = 17;
+    pub const ENCODING: usize = 18;
+    pub const CUSTOM_COMMANDS: usize = 19;
+    pub const REMOTE_MANAGEMENT: usize = 20;
+    pub const UPLOAD: usize = 21;
+    pub const DOWNLOAD: usize = 22;
+    pub const SETTINGS: usize = 23;
+}
+
+/// 菜单项的纯数据形式：与 GPUI 元素解耦，便于单测逐项核对顺序/显隐/使能。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MenuEntry {
+    label: &'static str,
+    separator_before: bool,
+    disabled: bool,
+    action: usize,
+    children: Vec<MenuEntry>,
+}
+
+impl MenuEntry {
+    fn new(label: &'static str, action: usize) -> Self {
+        Self {
+            label,
+            separator_before: false,
+            disabled: false,
+            action,
+            children: Vec::new(),
+        }
+    }
+
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    fn with_children(mut self, children: Vec<MenuEntry>) -> Self {
+        self.children = children;
+        self
+    }
+}
+
+/// 构建右键菜单所需的实时状态。字段与 `TermWidget::addMenuActions` 里的
+/// 条件一一对应，便于按原版逐条核对。
+struct MenuParams {
+    link: Option<LinkHotspot>,
+    has_selection: bool,
+    clipboard_nonempty: bool,
+    /// 选中文本解析出的文件存在且非远端会话（原版“打开”项的条件）。
+    open_file: bool,
+    remote: bool,
+    layer: usize,
+    parent_vertical: Option<bool>,
+    pane_count: usize,
+    can_create: bool,
+    fullscreen: bool,
+}
+
+/// 按原版 `TermWidget::addMenuActions`（6.5.22）的顺序与条件生成菜单项：
+///
+/// 链接动作 → 复制 → 粘贴 → 打开 → 在文件管理器中打开 → [分隔]
+/// → 横向分屏 → 纵向分屏 → 关闭工作区 → 关闭其他工作区 → [分隔]
+/// → 新建标签页 → [分隔] → 全屏/退出全屏 → 查找 → [有选区时：分隔 + 搜索子菜单]
+/// → 编码 → 自定义命令 → 远程管理 → [远端：分隔 + 上传/下载] → [分隔] → 设置。
+fn context_menu_entries(p: &MenuParams) -> Vec<MenuEntry> {
+    use menu_action::*;
+    let mut items: Vec<MenuEntry> = Vec::new();
+    // 原版逐段 `addSeparator()`：分隔线落在下一项之前；若该段没有产生任何
+    // 项，就把分隔线留给后面的项（与原版 `addSeparator` 紧跟 addAction 一致）。
+    let mut pending_separator = false;
+    let push = |items: &mut Vec<MenuEntry>, entry: MenuEntry, separator: bool| {
+        let mut entry = entry;
+        entry.separator_before = separator && !items.is_empty();
+        items.push(entry);
+    };
+
+    if let Some(link) = &p.link {
+        let (open, copy) = if link.email {
+            ("发送邮件到...", "复制邮箱地址")
+        } else {
+            ("打开链接", "复制链接")
+        };
+        push(&mut items, MenuEntry::new(open, LINK_OPEN), false);
+        push(&mut items, MenuEntry::new(copy, LINK_COPY), false);
+        pending_separator = true;
+    }
+    if p.has_selection {
+        push(&mut items, MenuEntry::new("复制", COPY), pending_separator);
+        pending_separator = false;
+    }
+    if p.clipboard_nonempty {
+        push(&mut items, MenuEntry::new("粘贴", PASTE), pending_separator);
+        pending_separator = false;
+    }
+    if p.open_file {
+        push(&mut items, MenuEntry::new("打开", OPEN_FILE), pending_separator);
+        pending_separator = false;
+    }
+    push(
+        &mut items,
+        MenuEntry::new("在文件管理器中打开", OPEN_FILE_MANAGER),
+        pending_separator,
+    );
+    pending_separator = true;
+
+    // 原版 `getTermLayer()` 规则：第一层两种分屏都提供；第二层只提供与父
+    // 分割器“同名”的那种（菜单名指分割线方向，实际生成的是垂直嵌套）。
+    let horizontal_split = p.layer == 1 || (p.layer == 2 && p.parent_vertical == Some(true));
+    let vertical_split = p.layer == 1 || (p.layer == 2 && p.parent_vertical == Some(false));
+    if horizontal_split {
+        push(
+            &mut items,
+            MenuEntry::new("横向分屏", SPLIT_HORIZONTAL).disabled(!p.can_create),
+            pending_separator,
+        );
+        pending_separator = false;
+    }
+    if vertical_split {
+        push(
+            &mut items,
+            MenuEntry::new("纵向分屏", SPLIT_VERTICAL).disabled(!p.can_create),
+            pending_separator,
+        );
+        pending_separator = false;
+    }
+    push(
+        &mut items,
+        MenuEntry::new("关闭工作区", CLOSE_WORKSPACE),
+        pending_separator,
+    );
+    if p.pane_count > 1 {
+        push(
+            &mut items,
+            MenuEntry::new("关闭其他工作区", CLOSE_OTHER_WORKSPACES),
+            false,
+        );
+    }
+    pending_separator = true;
+    push(
+        &mut items,
+        MenuEntry::new("新建标签页", NEW_TAB).disabled(!p.can_create),
+        pending_separator,
+    );
+    pending_separator = true;
+    let fullscreen_label = if p.fullscreen { "退出全屏" } else { "全屏" };
+    push(
+        &mut items,
+        MenuEntry::new(fullscreen_label, FULLSCREEN),
+        pending_separator,
+    );
+    pending_separator = false;
+    push(&mut items, MenuEntry::new("查找", FIND), pending_separator);
+    // 原版在“查找”后无条件 addSeparator：无选区时“编码”前也有分隔线。
+    pending_separator = true;
+    if p.has_selection {
+        // 原版：有选区时先 addSeparator，再挂“搜索”子菜单。
+        push(
+            &mut items,
+            MenuEntry::new("搜索", 0).with_children(vec![
+                MenuEntry::new("Bing", SEARCH_BING),
+                MenuEntry::new("Baidu", SEARCH_BAIDU),
+                MenuEntry::new("Github", SEARCH_GITHUB),
+                MenuEntry::new("Stack Overflow", SEARCH_STACK_OVERFLOW),
+            ]),
+            true,
+        );
+        pending_separator = true;
+    }
+    push(&mut items, MenuEntry::new("编码", ENCODING), pending_separator);
+    pending_separator = false;
+    push(
+        &mut items,
+        MenuEntry::new("自定义命令", CUSTOM_COMMANDS),
+        pending_separator,
+    );
+    push(
+        &mut items,
+        MenuEntry::new("远程管理", REMOTE_MANAGEMENT),
+        pending_separator,
+    );
+    pending_separator = true;
+    if p.remote {
+        push(&mut items, MenuEntry::new("上传文件", UPLOAD), true);
+        push(&mut items, MenuEntry::new("下载文件", DOWNLOAD), false);
+        pending_separator = true;
+    }
+    push(&mut items, MenuEntry::new("设置", SETTINGS), pending_separator);
+    items
+}
+
+/// 原版 URL 过滤正则（`UrlFilter::FullUrlRegExp` + `EmailAddressRegExp`）。
+/// Rust regex 不支持 `(?!\.)` 负向断言，`www.` 后直接接主机名，效果等价。
+static LINK_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:www\.[\w.@-]+|[a-z][a-z0-9+.-]*://[\w.@-]+)",
+        r"(?::[0-9]{1,5})?",
+        r"(?:/[\w\-@?^=%&/~+#.]+)?",
+        r"|\b[\w.-]+@[\w.-]+\.\w+\b",
+    ))
+    .expect("valid link regex")
+});
+
+/// 原版 `TerminalDisplay::filterActions`：右键落点所在字符若是链接/邮箱，
+/// 返回其文本。只匹配点击行（跨行折行的链接极少见，且原版热区也按行切分）。
+fn link_hotspot_at<T>(term: &Term<T>, cols: usize, point: TermPoint) -> Option<LinkHotspot> {
+    let cells = line_search_cells(term, point.line, cols);
+    if cells.is_empty() {
+        return None;
+    }
+    let text: String = cells.iter().map(|(c, _)| *c).collect();
+    for found in LINK_PATTERN.find_iter(&text) {
+        let start = text[..found.start()].chars().count();
+        let end = text[..found.end()].chars().count();
+        if start >= cells.len() || end == 0 || end > cells.len() {
+            continue;
+        }
+        let start_col = cells[start].1;
+        let end_col = cells[end - 1].1;
+        if point.column.0 >= start_col && point.column.0 <= end_col {
+            let matched = found.as_str();
+            return Some(LinkHotspot {
+                email: !matched.contains("://") && !matched.starts_with("www."),
+                text: matched.to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// 原版 `getFormatFileName`：去首尾空白，成对引号包住时去掉引号。
+fn strip_wrapping_quotes(text: &str) -> &str {
+    let text = text.trim();
+    if text.len() >= 2
+        && ((text.starts_with('\'') && text.ends_with('\''))
+            || (text.starts_with('"') && text.ends_with('"')))
+    {
+        &text[1..text.len() - 1]
+    } else {
+        text
+    }
+}
+
+/// 原版 `getFilePath` + `QFileInfo::exists()`：相对路径按终端工作目录解析。
+fn open_file_from_selection(cwd: &str, selection: &str) -> Option<PathBuf> {
+    let name = strip_wrapping_quotes(selection);
+    if name.is_empty() {
+        return None;
+    }
+    let path = if name.starts_with('/') {
+        PathBuf::from(name)
+    } else {
+        Path::new(cwd).join(name)
+    };
+    path.exists().then_some(path)
+}
+
+/// `QDesktopServices::openUrl` / `QProcess::startDetached` 的近似：脱离终端
+/// 会话启动，独立线程回收子进程，避免僵尸进程。
+fn spawn_detached<I, S>(program: &str, args: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let spawned = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+fn open_external(target: &str) {
+    spawn_detached("xdg-open", [target]);
+}
+
+/// 原版 `TermWidget::onOpenFileInFileManager`：无选区（或选区不是已存在的
+/// 文件/目录）打开工作目录，否则定位到该文件。
+fn open_in_file_manager(cwd: &str, selection: &str) {
+    if selection.is_empty() {
+        spawn_detached("dde-file-manager", ["-n", cwd]);
+        return;
+    }
+    // 原版直接拼 `workingDirectory() + "/" + selectedText()`，不做引号/绝对
+    // 路径解析；这里保持同样的相对路径语义。
+    let candidate = format!("{cwd}/{selection}");
+    if Path::new(&candidate).exists() {
+        spawn_detached("dde-file-manager", ["--show-item", candidate.as_str()]);
+    } else {
+        spawn_detached("dde-file-manager", ["-n", cwd]);
+    }
+}
+
+/// 原版 `QUrl` 的查询串编码：保留 RFC 3986 unreserved，其余按 UTF-8 百分号编码。
+fn url_encode_query(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// 菜单宽度估算：只用于贴边翻转定位，精确宽度由 `TitlebarMenu` 自己测量。
+/// 中文按 16px、ASCII 按 8px（菜单字号 16）。
+fn approximate_text_width(text: &str) -> f64 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 8.0 } else { 16.0 })
+        .sum()
+}
+
+/// 原版搜索子菜单的四个引擎地址。
+fn search_engine_url(action: usize, selection: &str) -> Option<String> {    use menu_action::*;
+    let base = match action {
+        SEARCH_BING => "https://cn.bing.com/search?q=",
+        SEARCH_BAIDU => "https://www.baidu.com/s?wd=",
+        SEARCH_GITHUB => "https://github.com/search?q=",
+        SEARCH_STACK_OVERFLOW => "https://stackoverflow.com/search?q=",
+        _ => return None,
+    };
+    Some(format!("{base}{}", url_encode_query(selection)))
 }
 
 /// 大小写不敏感比较：按字符折叠，不改变字符数量。
@@ -424,7 +835,22 @@ pub struct Terminal {
     search_case_sensitive: bool,
     /// 上一次 next/prev 的命中：既作为高亮（选中）范围，也作为下一次搜索的锚点。
     search_current: Option<SearchMatch>,
+    /// 右键落点（**窗口坐标**）。渲染时再减去窗格原点：原版
+    /// `customContextMenuCall` 会先 `showPlugin(NONE)` 收起搜索栏，
+    /// 布局变化后窗格原点也会移动，按窗口坐标锚定才能贴近鼠标。
     context_menu: Option<Point<Pixels>>,
+    /// 右键落点命中的链接：菜单顶部据此提供“打开链接/复制链接”。
+    context_link: Option<LinkHotspot>,
+    /// “搜索”子菜单的展开状态（`TitlebarMenu` 由调用方状态驱动）。
+    context_submenu: Option<usize>,
+    /// 每次打开菜单自增：菜单元素 id 随打开次数变化，避免上次的悬停状态残留。
+    context_menu_seq: usize,
+    /// 窗口侧右键菜单上下文（分屏层级、终端数、创建上限）。用共享单元
+    /// 存放：`MainWindow` 在分屏树变化时直接写入，避免在终端自身的事件
+    /// 回调里对同一实体做嵌套 `Entity::update`（会触发 gpui 的 double-lease panic）。
+    menu_context: Rc<std::cell::Cell<MenuContext>>,
+    /// 远程管理面板发起的会话（原版 `isConnectRemote()`）。
+    remote: bool,
     action_handler: Option<ActionHandler>,
 }
 
@@ -446,6 +872,7 @@ impl Terminal {
             title,
             script,
             exit_policy,
+            remote,
         } = launch;
         let cols = cols.max(2);
         let rows = rows.max(2);
@@ -572,14 +999,23 @@ impl Terminal {
             search_case_sensitive: true,
             search_current: None,
             context_menu: None,
+            context_link: None,
+            context_submenu: None,
+            context_menu_seq: 0,
+            menu_context: Rc::new(std::cell::Cell::new(MenuContext::default())),
+            remote,
             action_handler: None,
         };
         let mut this = this;
         // 原版 TerminalDisplay 在 focusIn 启动闪烁计时、focusOut 停止并显示实心
         // 光标；分屏里只有获得焦点的终端闪烁。窗口失活由渲染时的
         // `window.is_window_active()` 一并判断。
-        let focus_sub = cx.on_focus(&this.focus_handle, window, |this, _window, cx| {
+        let focus_sub = cx.on_focus(&this.focus_handle, window, |this, window, cx| {
             this.reset_blink();
+            // 原版 `customContextMenuCall` 先 `setFocus()`：获得焦点的
+            // TermWidget 同时成为页面当前工作区。分屏树的 `active` 必须
+            // 跟随鼠标焦点，否则右键菜单的关闭/分屏动作会落到别的分屏。
+            this.action(TerminalAction::FocusPane(this.pane_id), window, cx);
             cx.notify();
         });
         let blur_sub = cx.on_blur(&this.focus_handle, window, |this, _window, cx| {
@@ -846,6 +1282,18 @@ impl Terminal {
         cx.notify();
     }
 
+    /// 分屏树/终端数变化时由 `MainWindow` 写入（见 [`MenuContext`]）。
+    /// 共享句柄让窗口侧无需借用终端实体即可更新。
+    pub fn menu_context_handle(&self) -> Rc<std::cell::Cell<MenuContext>> {
+        self.menu_context.clone()
+    }
+
+    /// 右键菜单是否展开：窗口侧据此临时放开 overflow 裁切，让菜单能像
+    /// QMenu 一样盖到标题栏区域（默认窗口高度下菜单可能比终端区更高）。
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         self.font_size = Self::font_px(settings.font_size);
         // 原版这些设置都是实时生效的：setKeyboardCursorShape /
@@ -988,10 +1436,6 @@ impl Terminal {
         self.term.selection = Some(selection);
     }
 
-    fn clear(&mut self) {
-        self.term.clear_screen(ClearMode::All);
-    }
-
     fn cell_from_position(&self, position: Point<Pixels>) -> (TermPoint, Side) {
         let x = (position.x - self.bounds.origin.x).max(px(0.)).as_f32();
         let y = (position.y - self.bounds.origin.y).max(px(0.)).as_f32();
@@ -1099,6 +1543,15 @@ impl Terminal {
         // 原版每次按键都会重启闪烁计时，让光标先保持可见半个周期。
         self.reset_blink();
         if keys::is_modifier_key(&keystroke.key) {
+            return;
+        }
+
+        // QMenu 弹出期间键盘被抓取：Esc 关闭菜单，其余按键只用于菜单导航，
+        // 不能穿透写进 PTY。
+        if self.context_menu.is_some() {
+            if keystroke.key == "escape" {
+                self.close_context_menu(cx);
+            }
             return;
         }
 
@@ -1501,43 +1954,198 @@ impl Terminal {
             .collect()
     }
 
-    fn paint_context_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        use dtk_gpui::widgets::{TitlebarMenu, TitlebarMenuItem};
-        let weak = cx.weak_entity();
-        TitlebarMenu::new("terminal-context-menu")
-            .items(vec![
-                TitlebarMenuItem::new("复制"),
-                TitlebarMenuItem::new("粘贴"),
-                TitlebarMenuItem::new("全选"),
-                TitlebarMenuItem::new("搜索").separator_before(),
-                TitlebarMenuItem::new("清除"),
-                TitlebarMenuItem::new("新建终端").separator_before(),
-                TitlebarMenuItem::new("水平分屏"),
-                TitlebarMenuItem::new("垂直分屏"),
-                TitlebarMenuItem::new("关闭终端"),
-            ])
-            .on_item(move |index, window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.context_menu = None;
-                    match index {
-                        0 => this.copy_selection(cx),
-                        1 => {
-                            let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
-                            this.paste_text(&text);
-                        }
-                        2 => this.select_all(),
-                        3 => this.action(TerminalAction::OpenFind, window, cx),
-                        4 => this.clear(),
-                        5 => this.action(TerminalAction::NewTerminal { vertical: false }, window, cx),
-                        6 => this.action(TerminalAction::NewTerminal { vertical: false }, window, cx),
-                        7 => this.action(TerminalAction::NewTerminal { vertical: true }, window, cx),
-                        8 => this.action(TerminalAction::ClosePane, window, cx),
-                        _ => {}
+    /// 当前选区文本（原版 `TerminalDisplay::selectedText()`）；空选区视为无。
+    fn selection_text(&self) -> Option<String> {
+        self.term
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
+    fn clipboard_has_text(cx: &App) -> bool {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .map(|text| !text.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.context_submenu = None;
+        self.context_link = None;
+        cx.notify();
+    }
+
+    /// 菜单项被点击：只收起菜单，保留 `context_link` 供随后的
+    /// 延迟动作（“打开链接/复制链接”）使用。
+    fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.context_submenu = None;
+        cx.notify();
+    }
+
+    /// 采集构建右键菜单所需的实时状态（与 `MenuParams` 字段一一对应）。
+    fn menu_params(&self, window: &Window, cx: &App) -> MenuParams {
+        let selection = self.selection_text().unwrap_or_default();
+        let cwd = self.working_directory();
+        let context = self.menu_context.get();
+        MenuParams {
+            link: self.context_link.clone(),
+            has_selection: !selection.is_empty(),
+            clipboard_nonempty: Self::clipboard_has_text(cx),
+            open_file: !self.remote
+                && !selection.is_empty()
+                && open_file_from_selection(&cwd, &selection).is_some(),
+            remote: self.remote,
+            layer: context.layer,
+            parent_vertical: context.parent_vertical,
+            pane_count: context.pane_count,
+            can_create: context.can_create,
+            fullscreen: window.is_fullscreen(),
+        }
+    }
+
+    /// 处理菜单项。复制/粘贴/打开/链接/搜索等只涉及终端自身的动作在这里
+    /// 直接完成；需要窗口侧执行的动作（分屏/关标签/查找/设置等）原样返回，
+    /// 由调用方在**终端实体借用释放后**派发——窗口侧处理这些动作时会
+    /// 读取/更新同一个 Terminal，在实体更新回调里同步调用会触发
+    /// “cannot read ... while it is already being updated” panic。
+    fn context_menu_action(
+        &mut self,
+        action: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalAction> {
+        use menu_action::*;
+        self.context_menu = None;
+        self.context_submenu = None;
+        let link = self.context_link.take();
+        let selection = self.selection_text();
+        match action {
+            LINK_OPEN => {
+                if let Some(link) = link {
+                    open_external(&link.target());
+                }
+            }
+            LINK_COPY => {
+                if let Some(link) = link {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.text));
+                }
+            }
+            COPY => self.copy_selection(cx),
+            PASTE => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.paste_text(&text);
+                }
+            }
+            OPEN_FILE => {
+                let cwd = self.working_directory();
+                if let Some(path) = selection
+                    .as_deref()
+                    .and_then(|text| open_file_from_selection(&cwd, text))
+                {
+                    spawn_detached("xdg-open", [path.as_os_str()]);
+                }
+            }
+            OPEN_FILE_MANAGER => {
+                let cwd = self.working_directory();
+                open_in_file_manager(&cwd, selection.as_deref().unwrap_or(""));
+            }
+            SPLIT_HORIZONTAL => {
+                return Some(TerminalAction::NewTerminal { vertical: false });
+            }
+            SPLIT_VERTICAL => {
+                return Some(TerminalAction::NewTerminal { vertical: true });
+            }
+            CLOSE_WORKSPACE => return Some(TerminalAction::ClosePane),
+            CLOSE_OTHER_WORKSPACES => return Some(TerminalAction::CloseOtherPanes),
+            NEW_TAB => return Some(TerminalAction::NewTab),
+            FULLSCREEN => return Some(TerminalAction::ToggleFullscreen),
+            FIND => return Some(TerminalAction::OpenFind),
+            SEARCH_BING | SEARCH_BAIDU | SEARCH_GITHUB | SEARCH_STACK_OVERFLOW => {
+                if let Some(selection) = selection {
+                    if let Some(url) = search_engine_url(action, &selection) {
+                        open_external(&url);
                     }
+                }
+            }
+            ENCODING => return Some(TerminalAction::OpenEncoding),
+            CUSTOM_COMMANDS => return Some(TerminalAction::OpenCommands),
+            REMOTE_MANAGEMENT => return Some(TerminalAction::OpenRemote),
+            UPLOAD => return Some(TerminalAction::UploadFile),
+            DOWNLOAD => return Some(TerminalAction::DownloadFile),
+            SETTINGS => return Some(TerminalAction::OpenSettings),
+            _ => {}
+        }
+        cx.notify();
+        None
+    }
+
+    /// 把纯数据菜单项转换成 dtk-gpui 菜单元素；`submenu_left` 控制“搜索”
+    /// 子菜单的展开方向（靠近窗格右缘时向左）。
+    fn paint_context_menu(
+        &mut self,
+        entries: Vec<MenuEntry>,
+        submenu_left: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        use dtk_gpui::widgets::{TitlebarMenu, TitlebarMenuItem};
+        fn to_item(entry: &MenuEntry) -> TitlebarMenuItem {
+            let mut item = TitlebarMenuItem::new(entry.label);
+            if entry.separator_before {
+                item = item.separator_before();
+            }
+            item = item.disabled(entry.disabled).action(entry.action);
+            if !entry.children.is_empty() {
+                item = item.children(entry.children.iter().map(to_item));
+            }
+            item
+        }
+        let weak = cx.weak_entity();
+        let item_weak = weak.clone();
+        let hover_weak = weak.clone();
+        let close_weak = weak;
+        // 窗口侧动作在实体借用之外派发（见 `context_menu_action` 注释）。
+        let action_handler = self.action_handler.clone();
+        TitlebarMenu::new(format!(
+            "terminal-context-menu-{}-{}",
+            self.pane_id, self.context_menu_seq
+        ))
+        .items(entries.iter().map(to_item))
+        .open_submenu(self.context_submenu)
+        .submenu_left(submenu_left)
+        .on_item(move |action, window, cx| {
+            // 先同步收起菜单（短借用），再在下一帧处理动作。
+            let menu_weak = item_weak.clone();
+            let _ = menu_weak.update(cx, |this, cx| this.dismiss_context_menu(cx));
+            let action_weak = item_weak.clone();
+            let handler = action_handler.clone();
+            window.defer(cx, move |window, cx| {
+                let pending = action_weak
+                    .update(cx, |this, cx| this.context_menu_action(action, cx))
+                    .ok()
+                    .flatten();
+                if let Some(action) = pending {
+                    if let Some(handler) = handler {
+                        handler(action, window, cx);
+                    }
+                }
+            });
+        })
+        .on_hover_item(move |index, _, cx| {
+            let _ = hover_weak.update(cx, |this, cx| {
+                if this.context_submenu != Some(index) {
+                    this.context_submenu = Some(index);
                     cx.notify();
-                });
-            })
-            .into_any_element()
+                }
+            });
+        })
+        .on_close_submenu(move |_, cx| {
+            let _ = close_weak.update(cx, |this, cx| {
+                if this.context_submenu.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
+        .into_any_element()
     }
 }
 
@@ -1733,24 +2341,79 @@ impl Render for Terminal {
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .overflow_hidden()
             .bg(background)
             .track_focus(&self.focus_handle)
             .child(canvas_element);
+        // 菜单展开时放开裁切，让菜单可以越出终端区画到标题栏（见下方
+        // y 的窗口级钳制）；其余时间终端内容必须裁在窗格内。
+        if self.context_menu.is_none() {
+            root = root.overflow_hidden();
+        }
 
-        if let Some(position) = self.context_menu {
+        if let Some(anchor) = self.context_menu {
+            // 锚点存窗口坐标，渲染时换算成窗格内坐标（见字段注释）。
+            let position = Point::new(
+                anchor.x - self.bounds.origin.x,
+                anchor.y - self.bounds.origin.y,
+            );
+            let entries = context_menu_entries(&self.menu_params(window, cx));
+            let width = dtk_gpui::widgets::menu_width_for_items(
+                entries.iter().map(|entry| (entry.label, !entry.children.is_empty())),
+                approximate_text_width,
+            ) as f32;
+            let separator_count = entries.iter().filter(|entry| entry.separator_before).count();
+            let height = dtk_gpui::widgets::menu_height_for(entries.len(), separator_count) as f32;
+            let pane_width = self.bounds.size.width.as_f32();
+            // 菜单打开时窗口侧会放开 overflow 裁切，纵向可以越过终端区顶端
+            // 画到标题栏上（QMenu 是屏幕级弹窗，不受父窗口裁剪）。纵向范围
+            // 以整个窗口为界；横向仍限制在窗格内，避免叠加到相邻分屏之上。
+            let pane_top = self.bounds.origin.y.as_f32();
+            let viewport_height = window.viewport_size().height.as_f32();
+            let min_y = -pane_top;
+            let max_y = (viewport_height - pane_top - height).max(min_y);
+            let x = position
+                .x
+                .as_f32()
+                .min((pane_width - width).max(0.0))
+                .max(0.0);
+            let y = position.y.as_f32().clamp(min_y, max_y);
+            let submenu_left = x + width * 2.0 > pane_width;
+            // 透明遮罩盖住整个窗格：菜单打开期间点击外部只关闭菜单，
+            // 不触发选区/输入（QMenu 的弹出抓取语义）。纵向延伸到标题栏，
+            // 与菜单可越过终端区顶端保持一致。
+            root = root.child(
+                div()
+                    .id(("context-menu-scrim", self.pane_id))
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(-pane_top))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                        this.close_context_menu(cx);
+                        cx.stop_propagation();
+                    })),
+            );
             root = root.child(
                 div()
                     .absolute()
-                    .left(position.x)
-                    .top(position.y)
-                    .child(self.paint_context_menu(window, cx)),
+                    .left(px(x))
+                    .top(px(y))
+                    // 菜单内部自己处理点击；不能冒泡到终端根节点的选区/按键处理。
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.paint_context_menu(entries, submenu_left, cx)),
             );
         }
 
         root.on_key_down(cx.listener(Self::handle_key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                this.context_menu = None;
+                this.close_context_menu(cx);
                 this.focus_handle.focus(window, cx);
                 let mods = KeyModifiers {
                     control: event.modifiers.control,
@@ -1758,7 +2421,9 @@ impl Render for Terminal {
                     alt: event.modifiers.alt,
                     meta: event.modifiers.platform,
                 };
-                if this.term.mode().intersects(TermMode::MOUSE_MODE) {
+                // 原版 TerminalDisplay：程序请求鼠标上报且未按 Shift 时把左键
+                // 交给程序；Shift 强制恢复本地选区。
+                if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
                     this.mouse_report(event.position, 0, true, mods);
                     return;
                 }
@@ -1780,6 +2445,8 @@ impl Render for Terminal {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                // 原版 customContextMenuCall：先 setFocus()，再 showPlugin(NONE)
+                // 收起搜索栏等插件，最后弹菜单。
                 this.focus_handle.focus(window, cx);
                 let mods = KeyModifiers {
                     control: event.modifiers.control,
@@ -1787,14 +2454,21 @@ impl Render for Terminal {
                     alt: event.modifiers.alt,
                     meta: event.modifiers.platform,
                 };
-                this.mouse_report(event.position, 2, true, mods);
-                if !this.term.mode().intersects(TermMode::MOUSE_MODE) {
-                    let parent = window.bounds().origin;
-                    this.context_menu = Some(Point::new(
-                        event.position.x - parent.x,
-                        event.position.y - parent.y,
-                    ));
+                // 原版 TerminalDisplay::mousePressEvent：`_mouseMarks || Shift`
+                // 时发 `configureRequest` 弹菜单，否则把右键上报给程序。
+                if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+                    this.mouse_report(event.position, 2, true, mods);
+                    cx.notify();
+                    return;
                 }
+                this.action(TerminalAction::ContextMenuRequested, window, cx);
+                let (point, _) = this.cell_from_position(event.position);
+                this.context_link = link_hotspot_at(&this.term, this.cols, point);
+                this.context_submenu = None;
+                this.context_menu_seq += 1;
+                // 存窗口坐标：收起搜索栏后窗格原点会变，渲染时再换算
+                //（见 `context_menu` 字段注释）。
+                this.context_menu = Some(event.position);
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1811,7 +2485,10 @@ impl Render for Terminal {
                         MouseButton::Right => 2,
                         _ => 0,
                     };
-                    this.mouse_report(event.position, btn, true, mods);
+                    // Shift 在原版里临时屏蔽鼠标上报（用于本地选词）。
+                    if !event.modifiers.shift {
+                        this.mouse_report(event.position, btn, true, mods);
+                    }
                 }
                 if this.selecting {
                     let (point, side) = this.cell_from_position(event.position);
@@ -1844,7 +2521,11 @@ impl Render for Terminal {
                     alt: event.modifiers.alt,
                     meta: event.modifiers.platform,
                 };
-                this.mouse_report(event.position, 2, false, mods);
+                // 只有右键被上报给程序时才发 release（Shift 弹菜单时程序
+                // 没收到 press，也不能收到孤立的 release）。
+                if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+                    this.mouse_report(event.position, 2, false, mods);
+                }
             }))
             .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, window, cx| {
                 this.reset_blink();
@@ -2291,5 +2972,307 @@ mod cursor_scroll_tests {
                 blinking: false,
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod context_menu_tests {
+    use super::menu_action;
+    use super::{
+        LinkHotspot, Listener, MenuEntry, MenuParams, TermDimensions, context_menu_entries,
+        link_hotspot_at, open_file_from_selection, search_engine_url, strip_wrapping_quotes,
+        url_encode_query,
+    };
+    use alacritty_terminal::index::{Column, Line, Point};
+    use alacritty_terminal::term::{Config as TermConfig, Term};
+    use alacritty_terminal::vte::ansi::Processor;
+    use std::path::PathBuf;
+
+    fn base_params() -> MenuParams {
+        MenuParams {
+            link: None,
+            has_selection: false,
+            clipboard_nonempty: false,
+            open_file: false,
+            remote: false,
+            layer: 1,
+            parent_vertical: None,
+            pane_count: 1,
+            can_create: true,
+            fullscreen: false,
+        }
+    }
+
+    fn labels(entries: &[MenuEntry]) -> Vec<&'static str> {
+        entries.iter().map(|entry| entry.label).collect()
+    }
+
+    fn separators(entries: &[MenuEntry]) -> Vec<&'static str> {
+        entries
+            .iter()
+            .filter(|entry| entry.separator_before)
+            .map(|entry| entry.label)
+            .collect()
+    }
+
+    #[test]
+    fn default_menu_matches_original_order_and_separators() {
+        let entries = context_menu_entries(&base_params());
+        assert_eq!(
+            labels(&entries),
+            vec![
+                "在文件管理器中打开",
+                "横向分屏",
+                "纵向分屏",
+                "关闭工作区",
+                "新建标签页",
+                "全屏",
+                "查找",
+                "编码",
+                "自定义命令",
+                "远程管理",
+                "设置",
+            ]
+        );
+        // 原版 addSeparator 位置：分屏组前、新建标签页前、全屏前、
+        // 查找后（无条件）与设置前。
+        assert_eq!(
+            separators(&entries),
+            vec!["横向分屏", "新建标签页", "全屏", "编码", "设置"]
+        );
+        // 无选区时“编码”前的分隔线来自“查找”后的无条件 addSeparator。
+        let find = entries.iter().position(|entry| entry.label == "查找").unwrap();
+        assert!(!entries[find].separator_before);
+        assert_eq!(entries[find + 1].label, "编码");
+        assert!(entries[find + 1].separator_before);
+    }
+
+    #[test]
+    fn link_only_menu_puts_separator_before_open_in_file_manager() {
+        // 链接动作后原版 addSeparator；其后没有任何可选项时，分隔线落在
+        // “在文件管理器中打开”之前（不能因为中间项被跳过就丢掉）。
+        let mut params = base_params();
+        params.link = Some(LinkHotspot {
+            text: "www.deepin.org".to_string(),
+            email: false,
+        });
+        let entries = context_menu_entries(&params);
+        assert_eq!(entries[0].label, "打开链接");
+        assert_eq!(entries[1].label, "复制链接");
+        assert_eq!(entries[2].label, "在文件管理器中打开");
+        assert!(entries[2].separator_before);
+    }
+
+    #[test]
+    fn selection_clipboard_link_and_open_items_follow_original_conditions() {
+        let mut params = base_params();
+        params.link = Some(LinkHotspot {
+            text: "https://example.com".to_string(),
+            email: false,
+        });
+        params.has_selection = true;
+        params.clipboard_nonempty = true;
+        params.open_file = true;
+        let entries = context_menu_entries(&params);
+        assert_eq!(
+            labels(&entries),
+            vec![
+                "打开链接",
+                "复制链接",
+                "复制",
+                "粘贴",
+                "打开",
+                "在文件管理器中打开",
+                "横向分屏",
+                "纵向分屏",
+                "关闭工作区",
+                "新建标签页",
+                "全屏",
+                "查找",
+                "搜索",
+                "编码",
+                "自定义命令",
+                "远程管理",
+                "设置",
+            ]
+        );
+        // 链接块后的分隔线落在“复制”之前；搜索子菜单前后各有一条分隔线
+        // （原版在选区分支里 addSeparator 后才加“编码”）。
+        assert_eq!(
+            separators(&entries),
+            vec!["复制", "横向分屏", "新建标签页", "全屏", "搜索", "编码", "设置"]
+        );
+        let search = entries.iter().find(|entry| entry.label == "搜索").unwrap();
+        assert_eq!(
+            search
+                .children
+                .iter()
+                .map(|entry| entry.label)
+                .collect::<Vec<_>>(),
+            vec!["Bing", "Baidu", "Github", "Stack Overflow"]
+        );
+
+        // 邮箱热区换用邮件文案。
+        params.link = Some(LinkHotspot {
+            text: "user@example.com".to_string(),
+            email: true,
+        });
+        let entries = context_menu_entries(&params);
+        assert_eq!(entries[0].label, "发送邮件到...");
+        assert_eq!(entries[1].label, "复制邮箱地址");
+    }
+
+    #[test]
+    fn remote_sessions_add_upload_and_download_entries() {
+        let mut params = base_params();
+        params.remote = true;
+        params.pane_count = 2;
+        let entries = context_menu_entries(&params);
+        let names = labels(&entries);
+        let upload = names.iter().position(|label| *label == "上传文件").unwrap();
+        assert_eq!(names[upload - 1], "远程管理");
+        assert_eq!(names[upload + 1], "下载文件");
+        assert_eq!(names[upload + 2], "设置");
+        assert!(entries[upload].separator_before);
+        assert!(entries[upload + 2].separator_before);
+        // “关闭其他工作区”只在页面内多于一个终端时出现，紧跟“关闭工作区”。
+        let close = names.iter().position(|label| *label == "关闭工作区").unwrap();
+        assert_eq!(names[close + 1], "关闭其他工作区");
+    }
+
+    #[test]
+    fn split_entries_follow_term_layer_rules() {
+        // 第 2 层：只提供与父分割器同名的那种分屏。
+        let mut params = base_params();
+        params.layer = 2;
+        params.parent_vertical = Some(true);
+        let names = labels(&context_menu_entries(&params));
+        assert!(names.contains(&"横向分屏"));
+        assert!(!names.contains(&"纵向分屏"));
+
+        params.parent_vertical = Some(false);
+        let names = labels(&context_menu_entries(&params));
+        assert!(!names.contains(&"横向分屏"));
+        assert!(names.contains(&"纵向分屏"));
+
+        // 第 3 层及更深：原版不提供分屏项。
+        params.layer = 3;
+        params.parent_vertical = None;
+        let names = labels(&context_menu_entries(&params));
+        assert!(!names.contains(&"横向分屏"));
+        assert!(!names.contains(&"纵向分屏"));
+    }
+
+    #[test]
+    fn count_limit_disables_create_entries() {
+        let mut params = base_params();
+        params.can_create = false;
+        let entries = context_menu_entries(&params);
+        for label in ["横向分屏", "纵向分屏", "新建标签页"] {
+            let entry = entries.iter().find(|entry| entry.label == label).unwrap();
+            assert!(entry.disabled, "{label} should be disabled at the limit");
+        }
+        assert!(!entries[0].disabled);
+    }
+
+    #[test]
+    fn fullscreen_label_tracks_window_state() {
+        let mut params = base_params();
+        params.fullscreen = true;
+        let labels = labels(&context_menu_entries(&params));
+        assert!(labels.contains(&"退出全屏"));
+        assert!(!labels.contains(&"全屏"));
+    }
+
+    fn term_with_line(text: &str) -> Term<Listener> {
+        let mut term = Term::new(
+            TermConfig::default(),
+            &TermDimensions {
+                cols: 80,
+                rows: 4,
+                history: 10,
+            },
+            Listener::default(),
+        );
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, format!("{text}\r\n").as_bytes());
+        term
+    }
+
+    #[test]
+    fn link_hotspot_detects_url_under_pointer() {
+        let term = term_with_line("see https://example.com/x now");
+        // 列 4..24 是 URL；指针落在任意列都返回同一热区。
+        let found = link_hotspot_at(&term, 80, Point::new(Line(0), Column(10))).unwrap();
+        assert_eq!(found.text, "https://example.com/x");
+        assert!(!found.email);
+        assert_eq!(found.target(), "https://example.com/x");
+        // 链接外不产生热区。
+        assert!(link_hotspot_at(&term, 80, Point::new(Line(0), Column(1))).is_none());
+        // 末尾之后的空白也不产生。
+        assert!(link_hotspot_at(&term, 80, Point::new(Line(0), Column(30))).is_none());
+    }
+
+    #[test]
+    fn link_hotspot_handles_www_and_email() {
+        let term = term_with_line("go www.deepin.org now");
+        let found = link_hotspot_at(&term, 80, Point::new(Line(0), Column(5))).unwrap();
+        assert_eq!(found.text, "www.deepin.org");
+        // 无协议补 http://（原版 UrlFilter::HotSpot::activate）。
+        assert_eq!(found.target(), "http://www.deepin.org");
+
+        let term = term_with_line("mail user@example.com end");
+        let found = link_hotspot_at(&term, 80, Point::new(Line(0), Column(8))).unwrap();
+        assert!(found.email);
+        assert_eq!(found.text, "user@example.com");
+        assert_eq!(found.target(), "mailto:user@example.com");
+    }
+
+    #[test]
+    fn file_selection_strips_quotes_and_respects_cwd() {
+        let cwd = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(
+            open_file_from_selection(cwd, "  \"Cargo.toml\"  "),
+            Some(PathBuf::from(cwd).join("Cargo.toml"))
+        );
+        assert_eq!(
+            open_file_from_selection(cwd, "'Cargo.toml'"),
+            Some(PathBuf::from(cwd).join("Cargo.toml"))
+        );
+        assert_eq!(
+            open_file_from_selection(cwd, "Cargo.toml"),
+            Some(PathBuf::from(cwd).join("Cargo.toml"))
+        );
+        let abs = PathBuf::from(cwd).join("Cargo.toml");
+        assert_eq!(
+            open_file_from_selection(cwd, abs.to_str().unwrap()),
+            Some(abs)
+        );
+        assert_eq!(open_file_from_selection(cwd, "definitely-missing-xyz"), None);
+        assert_eq!(open_file_from_selection(cwd, "''"), None);
+        // 引号不配对时原样保留。
+        assert_eq!(strip_wrapping_quotes("'abc\""), "'abc\"");
+    }
+
+    #[test]
+    fn search_and_query_encoding() {
+        assert_eq!(url_encode_query("a b/中"), "a%20b%2F%E4%B8%AD");
+        assert_eq!(
+            search_engine_url(menu_action::SEARCH_BING, "rust 教程").as_deref(),
+            Some("https://cn.bing.com/search?q=rust%20%E6%95%99%E7%A8%8B")
+        );
+        assert_eq!(
+            search_engine_url(menu_action::SEARCH_BAIDU, "x").as_deref(),
+            Some("https://www.baidu.com/s?wd=x")
+        );
+        assert_eq!(
+            search_engine_url(menu_action::SEARCH_GITHUB, "x").as_deref(),
+            Some("https://github.com/search?q=x")
+        );
+        assert_eq!(
+            search_engine_url(menu_action::SEARCH_STACK_OVERFLOW, "x").as_deref(),
+            Some("https://stackoverflow.com/search?q=x")
+        );
+        assert_eq!(search_engine_url(menu_action::COPY, "x"), None);
     }
 }

@@ -32,7 +32,7 @@
 | 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | — | ⬜ | M4 |
 | 2.4 | 标签右键菜单 | `tabbar.cpp` | — | ⬜ | M4 |
 | 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | — | ⬜ | M4 |
-| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | 🟡 | 分屏与关闭已有；方向键焦点需对齐 |
+| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | 🟡 | 分屏与关闭已有；方向键焦点需对齐。T14 验收发现：右键/快捷键创建分屏后窗格白屏（无 panic，新终端进程已启动），疑为分屏布局尺寸问题，留 M4 |
 | 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | 🟡 | |
 | 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4 |
 
@@ -48,7 +48,7 @@
 | 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | ✅ | T12：启动读 `advanced.scroll.history_size`，设置变更实时 `Term::set_options`（缩小时立即丢弃最旧行）；Xvfb 实测 5000→100 后回滚顶部从 row 1 变为 row 180。负值（原版=无限文件历史）暂按 0 处理，留 M5 |
 | 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs`、`src/keys.rs` | ✅ | T12：一格 3 行（gpui `Lines(3)` 对齐 QScrollBar wheelScrollLines=3）、方向修正；程序鼠标模式上报 64/65（legacy+SGR）；备用屏幕发 Up/Down（支持 DECCKM SS3）；Ctrl+滚轮仅焦点终端缩放、其余忽略；`scroll_on_key` 回到最新输出。Xvfb 实测 3 行/格、less 滚动、64/65 上报、ctrl 缩放 |
 | 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp`、`service.cpp` | `src/terminal.rs`、`src/main.rs`、`src/app.rs`、`dtk-gpui::widgets::window_effects` | ✅ | T13：窗口特效（合成器 + 窗管模糊协议）开启时按 `basic.interface.opacity` 设置终端背景 alpha，关闭时强制 100%；`blurred_background` 实时写 `_KDE_NET_WM_BLUR_BEHIND_REGION`（整窗），切换不重启生效；设置项按 `hasComposite()` 显隐；启动/新窗口 32 位 ARGB；Xvfb+kwin 实测 40/60/100%、模糊开关、杀掉合成器实时退化为不透明 |
-| 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | — | ⬜ | M3 |
+| 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | `src/terminal.rs` `context_menu_entries/context_menu_action`、`src/app.rs` `MenuContext` | ✅ | T14：按原版 `addMenuActions` 顺序与条件生成：链接热区（打开/复制链接、邮箱文案）→ 复制（有选区）→ 粘贴（剪贴板非空）→ 打开（选区是本地已存在文件）→ 在文件管理器中打开 → 横/纵分屏（按 `getTermLayer` 层级与父分割器方向）→ 关闭工作区 → 关闭其他工作区（多分屏）→ 新建标签页 → 全屏/退出全屏 → 查找 → 搜索子菜单（Bing/Baidu/Github/Stack Overflow，有选区）→ 编码 → 自定义命令 → 远程管理 → 上传/下载（远端会话）→ 设置；分隔线与原版一致；达到终端数上限时新建类项置灰；右键先聚焦并收起搜索栏（`showPlugin(NONE)`）；链接/邮箱文案与 `mailto:`/`http://` 补全、文件管理器 `-n`/`--show-item`、`xdg-open` 均按原版。动作派发延迟到终端实体借用之外，修复“关闭工作区”触发的 double-lease panic。Xvfb 实测各区域菜单、复制链接/邮箱、打开/文件管理器参数、搜索/查找/设置/全屏/新建标签页/关闭工作区；9 项单测。已知：雷神模式下隐藏全屏项未接入（M7） |
 | 3.10 | 字体选择器 | `settings.cpp`、`utils.cpp` | `src/app.rs` 设置对话框（文本框） | 🟡 | 需换成原版字体选择器 |
 | 3.11 | 编码切换（encodepanel） | `src/encodeplugin/*` | — | ⬜ | M7 |
 | 3.12 | sz/rz 上传下载 | `termwidget.cpp` | — | ⬜ | M7 |
@@ -93,7 +93,7 @@
    - 自定义主题读 `custom-theme.conf`，原版是 `customTheme.colorscheme` 且 `expand_theme` 存路径。
 2. **CLI 选项缺失（M7）**：`-m/-q` 尚未解析；`-e/-C/--keep-open` 已在 T10 接入（`-e` 隐含 keep-open，与原版一致）。
 3. **DBus/单实例（M7）**：当前多进程各自为政，无法把参数转发给已运行实例。
-4. **终端右键菜单与编码/上传下载（M3/M7）**：尚未实现。
+4. **编码切换与 sz/rz 上传下载（M7）**：右键菜单入口已按原版对齐（T14），编码面板、上传/下载的实际功能尚未实现（点击给出“尚未实现”提示）。
 
 ## 维护方式
 
