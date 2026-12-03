@@ -2,13 +2,13 @@
   "version": 1,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-03T15:12:43+08:00",
+  "updated": "2026-12-03T17:08:30+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
   "auto_relay_delay": 2,
   "pending_auto_relay": false,
-  "current_milestone": "M2",
+  "current_milestone": "M3",
   "sessions": [
     {
       "n": 1,
@@ -22,7 +22,7 @@
       "n": 2,
       "session_id": "sess_de11347c-886c-45d2-9322-dde05838064f",
       "started": "2026-12-03T14:50:36+08:00",
-      "ended": "2026-12-03T15:10:19+08:00",
+      "ended": "2026-12-03T17:06:27+08:00",
       "handoff": ".relay/journal/HANDOFF-002.md",
       "status": "done"
     },
@@ -33,11 +33,43 @@
       "ended": null,
       "handoff": null,
       "status": "active"
+    },
+    {
+      "n": 4,
+      "session_id": "sess_933df8aa-0a35-482a-a98d-9352c3d8253f",
+      "started": "2026-12-03T15:26:15+08:00",
+      "ended": "2026-12-03T15:42:55+08:00",
+      "handoff": ".relay/journal/HANDOFF-003.md",
+      "status": "done"
+    },
+    {
+      "n": 5,
+      "session_id": "sess_32c6edbb-54cc-4be6-a356-f675677433bb",
+      "started": "2026-12-03T15:43:31+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 6,
+      "session_id": "sess_b958a2b8-8258-44ba-81ed-529074026694",
+      "started": "2026-12-03T15:49:15+08:00",
+      "ended": "2026-12-03T16:30:42+08:00",
+      "handoff": ".relay/journal/HANDOFF-004.md",
+      "status": "done"
+    },
+    {
+      "n": 7,
+      "session_id": "sess_0338676f-56f6-42dd-bb41-c71d38ffb7ef",
+      "started": "2026-12-03T16:31:50+08:00",
+      "ended": "2026-12-03T17:08:30+08:00",
+      "handoff": ".relay/journal/HANDOFF-005.md",
+      "status": "done"
     }
   ],
   "inject": {
-    "hash": "6af8421b36a5",
-    "rounds": 0,
-    "at": "2026-12-03T15:12:43+08:00"
+    "hash": "63c0c17fb68e",
+    "rounds": 1,
+    "at": "2026-12-03T16:49:53+08:00"
   }
 }

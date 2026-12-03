@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T16:25:15+08:00",
+  "updated": "2026-12-03T17:02:56+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 3
+    "used_rounds": 4
   },
   "milestones": [
     {
@@ -375,7 +375,7 @@
       "id": "T11",
       "title": "重写搜索：全历史匹配、上一个/下一个回滚定位与高亮",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T10"
       ],
@@ -393,12 +393,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:25+08:00",
-      "updated": "2026-12-03T14:43:25+08:00"
+      "updated": "2026-12-03T16:31:48+08:00"
     },
     {
       "id": "T12",
