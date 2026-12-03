@@ -46,10 +46,10 @@
 | 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | ✅ | T11：全历史（含 scrollback）子串匹配；next/prev 按原版方向并在端点回绕；命中行滚到视口顶部并选中高亮；原版固定区分大小写（默认勾选，保留复选框作为开关）。7 项搜索单测 + Xvfb 实测（row 42 回滚、双向回绕、大小写） |
 | 3.5 | 光标形状与闪烁 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs` | ✅ | T12：四形状（方块/下划线/I 型/粗下划线）+ DECSCUSR 覆盖；闪烁半周期 500ms、按键/焦点重置相位、失焦实心（方块转描边）；初始可见。修 RGB→HSLA 误用（光标/文字颜色此前被当 HSL 解释）。Xvfb 四形状 + 闪烁开关 + 失焦实测 |
 | 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | ✅ | T12：启动读 `advanced.scroll.history_size`，设置变更实时 `Term::set_options`（缩小时立即丢弃最旧行）；Xvfb 实测 5000→100 后回滚顶部从 row 1 变为 row 180。负值（原版=无限文件历史）暂按 0 处理，留 M5 |
-| 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs`、`src/keys.rs` | ✅ | T12：一格 3 行（gpui `Lines(3)` 对齐 QScrollBar wheelScrollLines=3）、方向修正；程序鼠标模式上报 64/65（legacy+SGR）；备用屏幕发 Up/Down（支持 DECCKM SS3）；Ctrl+滚轮仅焦点终端缩放、其余忽略；`scroll_on_key` 回到最新输出。Xvfb 实测 3 行/格、less 滚动、64/65 上报、ctrl 缩放 |
+| 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs`、`src/keys.rs` | ✅ | T12/T15：一格 3 行（gpui `Lines(3)` 对齐 QScrollBar wheelScrollLines=3）、方向修正；程序鼠标模式上报 64/65（legacy+SGR）；备用屏幕发 Up/Down（支持 DECCKM SS3）；Ctrl+滚轮仅焦点终端缩放、其余忽略；`scroll_on_key` 回到最新输出。T15 按原版 `QTermWidget::setZoom` 修正：缩放只改本终端显示 pointSize（5..50，越界忽略），不写回 `font_size`；Ctrl+0 回到设置字号。Xvfb 实测 3 行/格、less 滚动、64/65 上报、ctrl 滚轮缩放后配置不变、Ctrl+0 像素级还原 |
 | 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp`、`service.cpp` | `src/terminal.rs`、`src/main.rs`、`src/app.rs`、`dtk-gpui::widgets::window_effects` | ✅ | T13：窗口特效（合成器 + 窗管模糊协议）开启时按 `basic.interface.opacity` 设置终端背景 alpha，关闭时强制 100%；`blurred_background` 实时写 `_KDE_NET_WM_BLUR_BEHIND_REGION`（整窗），切换不重启生效；设置项按 `hasComposite()` 显隐；启动/新窗口 32 位 ARGB；Xvfb+kwin 实测 40/60/100%、模糊开关、杀掉合成器实时退化为不透明 |
 | 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | `src/terminal.rs` `context_menu_entries/context_menu_action`、`src/app.rs` `MenuContext` | ✅ | T14：按原版 `addMenuActions` 顺序与条件生成：链接热区（打开/复制链接、邮箱文案）→ 复制（有选区）→ 粘贴（剪贴板非空）→ 打开（选区是本地已存在文件）→ 在文件管理器中打开 → 横/纵分屏（按 `getTermLayer` 层级与父分割器方向）→ 关闭工作区 → 关闭其他工作区（多分屏）→ 新建标签页 → 全屏/退出全屏 → 查找 → 搜索子菜单（Bing/Baidu/Github/Stack Overflow，有选区）→ 编码 → 自定义命令 → 远程管理 → 上传/下载（远端会话）→ 设置；分隔线与原版一致；达到终端数上限时新建类项置灰；右键先聚焦并收起搜索栏（`showPlugin(NONE)`）；链接/邮箱文案与 `mailto:`/`http://` 补全、文件管理器 `-n`/`--show-item`、`xdg-open` 均按原版。动作派发延迟到终端实体借用之外，修复“关闭工作区”触发的 double-lease panic。Xvfb 实测各区域菜单、复制链接/邮箱、打开/文件管理器参数、搜索/查找/设置/全屏/新建标签页/关闭工作区；9 项单测。已知：雷神模式下隐藏全屏项未接入（M7） |
-| 3.10 | 字体选择器 | `settings.cpp`、`utils.cpp` | `src/app.rs` 设置对话框（文本框） | 🟡 | 需换成原版字体选择器 |
+| 3.10 | 字体选择器、字体/字号/行高 | `settings.cpp`、`utils.cpp`、`TerminalDisplay.cpp` | `src/fonts.rs`、`src/app.rs`、`src/terminal.rs` | ✅ | T15：设置对话框“字体”改为等宽字体下拉（`dtk_gpui::widgets::ComboBox`，列表=已知白名单 + REPCHAR advance 实测，含当前字体）；默认 `Noto Sans Mono`、字号 11（5..50），默认字体不可用时按原版换成系统 fixed 字体（仅未显式配置时）；`QFont::setPointSize` 按 96 DPI 折算像素，行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入（对齐 `TerminalDisplay::fontChange`）；改字体保留缩放字号、改字号重置缩放，已开终端/分屏实时生效并写回 `basic.interface.font/font_size`；dtk-gpui ComboBox 弹层改 `deferred` 绘制，展开不被后续行遮挡。7 项单测 + Xvfb 实测（字体切换、字号 5/11/16/50、行高 20→17、Ctrl+滚轮不落盘、Ctrl+0 还原、重启持久化） |
 | 3.11 | 编码切换（encodepanel） | `src/encodeplugin/*` | — | ⬜ | M7 |
 | 3.12 | sz/rz 上传下载 | `termwidget.cpp` | — | ⬜ | M7 |
 
@@ -57,12 +57,12 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog` | 🟡 | 现有字体/字号/历史/透明度/主题/光标/模糊/ctrl 缩放等子集 |
-| 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | ✅ | 扁平段与点号段双读双写，未知键保留（config_compat 测试） |
+| 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog` | 🟡 | 现有字体（等宽下拉）/字号/历史/透明度/主题/光标/模糊/ctrl 缩放等子集；打开时从已保存配置重置临时控件（取消编辑不残留）。其余 DSettings 项待 M5 |
+| 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | ✅ | 扁平段与点号段双读双写，未知键保留（config_compat 测试）；`font`/`font_size` 按原版键名写回 |
 | 4.3 | 主题菜单：跟随系统/浅/深/10 内置/自定义 | `settings.cpp`、`views/customthemesettingdialog.cpp`、`themepreviewarea.cpp` | `src/theme.rs`、`src/app.rs` | 🟡 | 内置 10 套 + 自定义编辑/预览待对齐 |
 | 4.4 | 自定义主题文件 `customTheme.colorscheme` | `customthemesettingdialog.cpp`、`utils.cpp` `expand_theme` | `src/theme.rs` | ✅ | 读写原版路径与格式（ColorN/ColorNIntense、CustomTheme/TitleStyle），亮色修正；编辑界面在 M5 |
 | 4.5 | 快捷键查看/修改/冲突检测/恢复默认 | `src/settings/shortcutmanager.cpp` | `src/keys.rs` | 🟡 | 匹配已实现；管理器 UI 待做 |
-| 4.6 | 设置项默认值与原版一致 | `settings.cpp` | `src/config.rs` `Settings::default` | 🟡 | 需逐项核对 |
+| 4.6 | 设置项默认值与原版一致 | `settings.cpp` | `src/config.rs` `Settings::default` | 🟡 | 字体 `Noto Sans Mono`/字号 11（5..50）已对齐（T15，默认字体不可用时回退系统 fixed 字体）；其余项待逐项核对 |
 
 ## 五、远程管理与自定义命令
 

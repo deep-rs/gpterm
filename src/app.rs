@@ -7,6 +7,7 @@ use crate::cli::Cli;
 use crate::config::{
     CommandConfig, CommandEntry, ServerConfig, ServerEntry, Settings, WindowState,
 };
+use crate::fonts;
 use crate::terminal::{
     ExitDisposition, ExitPolicy, LaunchOptions, MenuContext, Terminal, TerminalAction,
 };
@@ -14,9 +15,9 @@ use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
-    AboutDialog, CheckBox, Dialog, DialogButton, IconButton, InputDialog, ListView, PushButton,
-    Slider, TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem,
-    default_window_buttons, line_edit,
+    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton, InputDialog,
+    ListView, PushButton, Slider, TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu,
+    TitlebarMenuItem, default_window_buttons, line_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
@@ -217,7 +218,7 @@ impl TabState {
 }
 
 struct Inputs {
-    font: Entity<InputState>,
+    font: Entity<ComboBoxState>,
     font_size: Entity<InputState>,
     shell: Entity<InputState>,
     tab_title: Entity<InputState>,
@@ -276,11 +277,31 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(
         cli: &Cli,
-        settings: Settings,
+        mut settings: Settings,
         scheme: ColorScheme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // 原版 settings.cpp:111-118：只有“使用默认字体”时才检查默认字体是否
+        // 可用，不可用换成系统 fixed 字体；用户显式配置的字体不动。
+        let available_fonts = window.text_system().all_font_names();
+        if !settings.font_from_config {
+            settings.font = fonts::default_family(&available_fonts);
+        }
+        // 原版设置对话框的字体下拉只列系统等宽字体（createFontComBoBoxHandle），
+        // 这里按 FontFilter 的规则实测 REPCHAR 宽度。
+        let font_families =
+            fonts::monospace_families(&available_fonts, &settings.font, |family| {
+                fonts::is_fixed_pitch(window.text_system(), family)
+            });
+        let font_items: Vec<SharedString> = font_families
+            .iter()
+            .map(|family| SharedString::from(family.clone()))
+            .collect();
+        let font_index = font_families
+            .iter()
+            .position(|family| family == &settings.font)
+            .unwrap_or(0);
         let tab_state = cx.new(|_| TabBarState::new(Vec::new()));
         let make_input = |value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -291,7 +312,11 @@ impl MainWindow {
         };
         let opacity_value = settings.opacity.clamp(20, 100) as f32;
         let inputs = Inputs {
-            font: make_input(&settings.font, "字体名称", window, cx),
+            font: cx.new(|cx| {
+                let mut state = ComboBoxState::with_items(font_items, cx);
+                state.model_mut().select(font_index);
+                state
+            }),
             font_size: make_input(&settings.font_size.to_string(), "字号", window, cx),
             shell: make_input(&settings.shell, "$SHELL", window, cx),
             tab_title: make_input(&settings.tab_title_format, "%w", window, cx),
@@ -655,14 +680,21 @@ impl MainWindow {
     }
 
     fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.font = self.inputs.font.read(cx).value().to_string();
-        self.settings.font_size = self
+        // 字体下拉只列等宽字体；空列表/空选择时保留原字体。
+        let selected_font = self.inputs.font.read(cx).model().selected_text().to_string();
+        if !selected_font.trim().is_empty() {
+            self.settings.font = selected_font;
+        }
+        // 原版 spinbutton 的 min/max 是 5..50；文本框输入按同一范围校验。
+        let font_size = self
             .inputs
             .font_size
             .read(cx)
             .value()
-            .parse()
-            .unwrap_or(11);
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(self.settings.font_size);
+        self.settings.font_size = fonts::clamp_font_size(font_size);
         self.settings.shell = self.inputs.shell.read(cx).value().to_string();
         self.settings.tab_title_format = self.inputs.tab_title.read(cx).value().to_string();
         self.settings.remote_tab_title_format =
@@ -705,6 +737,67 @@ impl MainWindow {
         self.refresh_titles(cx);
         self.dialog = None;
         window.refresh();
+        cx.notify();
+    }
+
+    /// 打开设置对话框：把临时控件还原成已保存的配置。取消过编辑、或在终端里
+    /// Ctrl+滚轮缩放过字号后，对话框不能沿用上一次的临时值。
+    fn sync_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let font_size = settings.font_size.to_string();
+        self.inputs
+            .font_size
+            .update(cx, |state, cx| state.set_value(font_size, window, cx));
+        let font = settings.font.clone();
+        self.inputs.font.update(cx, |state, _| {
+            if let Some(index) = state
+                .model()
+                .items()
+                .iter()
+                .position(|item| item.as_ref() == font)
+            {
+                state.model_mut().select(index);
+            }
+        });
+        let shell = settings.shell.clone();
+        self.inputs
+            .shell
+            .update(cx, |state, cx| state.set_value(shell, window, cx));
+        let tab_title = settings.tab_title_format.clone();
+        self.inputs
+            .tab_title
+            .update(cx, |state, cx| state.set_value(tab_title, window, cx));
+        let remote_title = settings.remote_tab_title_format.clone();
+        self.inputs
+            .remote_title
+            .update(cx, |state, cx| state.set_value(remote_title, window, cx));
+        let history = settings.history_size.to_string();
+        self.inputs
+            .history
+            .update(cx, |state, cx| state.set_value(history, window, cx));
+        self.inputs.opacity.update(cx, |state, cx| {
+            state.set_value(settings.opacity.clamp(20, 100) as f32, window, cx)
+        });
+        let selected_theme = if settings.expand_theme.is_empty() {
+            settings.theme.as_str()
+        } else {
+            settings.expand_theme.as_str()
+        };
+        self.settings_theme = THEMES
+            .iter()
+            .position(|theme| *theme == selected_theme)
+            .or_else(|| THEMES.iter().position(|theme| *theme == settings.theme))
+            .unwrap_or(1);
+        self.cursor_shape = settings.cursor_shape.clamp(0, 3) as usize;
+        self.auto_copy = settings.auto_copy_selection;
+        self.cursor_blink = settings.cursor_blink;
+        self.blur_background = settings.blurred_background;
+        self.ctrl_scroll_zoom = settings.ctrl_scroll_zoom;
+    }
+
+    fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_settings_dialog(window, cx);
+        self.dialog = Some(DialogKind::Settings);
         cx.notify();
     }
 
@@ -840,8 +933,7 @@ impl MainWindow {
                 self_alert(self, "远程文件下载功能尚未实现", cx);
             }
             TerminalAction::OpenSettings => {
-                self.dialog = Some(DialogKind::Settings);
-                cx.notify();
+                self.open_settings_dialog(window, cx);
             }
             TerminalAction::OpenRemote => {
                 self.dialog = Some(DialogKind::Remote);
@@ -1003,14 +1095,14 @@ impl MainWindow {
                 TitlebarMenuItem::new("关于"),
                 TitlebarMenuItem::new("退出"),
             ])
-            .on_item(move |index, _window, cx| {
+            .on_item(move |index, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.menu_open = false;
                     match index {
                         0 => this.open_new_window(cx),
                         1 => this.dialog = Some(DialogKind::Commands),
                         2 => this.dialog = Some(DialogKind::Remote),
-                        3 => this.dialog = Some(DialogKind::Settings),
+                        3 => this.open_settings_dialog(window, cx),
                         4 => this.dialog = Some(DialogKind::ThemeMenu),
                         5 => this.dialog = Some(DialogKind::Help),
                         6 => this.dialog = Some(DialogKind::About),
@@ -1130,7 +1222,10 @@ impl MainWindow {
             .child(
                 div().flex().items_center().gap(px(10.)).child(
                     div().w(px(110.)).child("字体"),
-                ).child(dialog_field(&self.inputs.font, 220., cx))
+                ).child(
+                    // 原版是 DComboBox（字体族）+ DSettings spinbutton（字号 5..50）。
+                    ComboBox::new("settings-font", &self.inputs.font).width(220.0),
+                )
                 .child(div().w(px(60.)).child("字号"))
                 .child(dialog_field(&self.inputs.font_size, 60., cx)),
             )

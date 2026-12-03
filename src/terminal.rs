@@ -35,6 +35,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::Settings;
+use crate::fonts;
 use crate::keys::{self, Modifiers as KeyModifiers};
 use crate::theme::{self, ColorScheme};
 
@@ -815,9 +816,12 @@ pub struct Terminal {
     pub workdir: Option<String>,
     focus_handle: FocusHandle,
     bounds: Bounds<Pixels>,
-    font_size: f32,
     cell_width: f32,
     line_height: f32,
+    /// 当前显示的 pointSize 字号。原版 Ctrl+滚轮/缩放快捷键只改终端自己的
+    /// QFont（`QTermWidget::setZoom` → `setVTFont`），不写设置；设置里的
+    /// `basic.interface.font_size` 变化时才重新套用。
+    font_point_size: i32,
     /// 创建 Term 时使用的配置，运行期改历史/光标样式时整体写回
     /// （`Term::set_options` 会同步 grid 的历史上限）。
     term_config: TermConfig,
@@ -952,9 +956,15 @@ impl Terminal {
         let listener = Listener::default();
         let term = Term::new(term_config.clone(), &term_size, listener.clone());
 
-        let font_size = Self::font_px(settings.font_size);
-        let cell_width = font_size * 0.62;
-        let line_height = font_size * 1.35;
+        // 原版 TermWidget 构造末尾：setFamily + setPointSize 后由
+        // TerminalDisplay::fontChange 换算单元格度量。
+        let font_point_size = fonts::clamp_font_size(settings.font_size);
+        let metrics = fonts::measure_cell(
+            window.text_system(),
+            &Self::terminal_font(&settings.font),
+            font_point_size,
+        );
+        let (cell_width, line_height) = (metrics.cell_width, metrics.line_height);
         let this = Self {
             term,
             parser: Processor::new(),
@@ -984,9 +994,9 @@ impl Terminal {
                 origin: Point::new(px(0.), px(0.)),
                 size: gpui_kit::size(px(800.), px(600.)),
             },
-            font_size,
             cell_width,
             line_height,
+            font_point_size,
             term_config,
             blink_anchor: Instant::now(),
             blink_active: false,
@@ -1038,8 +1048,24 @@ impl Terminal {
         self.exit_handler = Some(handler);
     }
 
-    fn font_px(size: i32) -> f32 {
-        (size.max(6) as f32) * 1.36 + 1.0
+    /// 终端渲染用的字体：空值回退原版默认族（配置被清空时不至于用 UI 字体）。
+    fn terminal_font(family: &str) -> Font {
+        let family = if family.trim().is_empty() {
+            fonts::DEFAULT_FONT_FAMILY
+        } else {
+            family
+        };
+        font(family.to_string())
+    }
+
+    /// 原版 `QTermWidget::setZoom`：只改本终端的 pointSize，不写设置；
+    /// `setVTFont` 对 5..50 之外的字号直接忽略（不夹到边界）。
+    fn zoom_font(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = self.font_point_size + delta;
+        if (fonts::MIN_FONT_SIZE..=fonts::MAX_FONT_SIZE).contains(&next) {
+            self.font_point_size = next;
+            cx.notify();
+        }
     }
 
     pub fn set_action_handler(&mut self, handler: ActionHandler) {
@@ -1295,7 +1321,11 @@ impl Terminal {
     }
 
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
-        self.font_size = Self::font_px(settings.font_size);
+        // 原版 setTermFontSize 只由字号设置项触发；改字体族时
+        // setTermFont 保留当前（可能被 Ctrl+滚轮缩放过的）字号。
+        if settings.font_size != self.settings.font_size {
+            self.font_point_size = fonts::clamp_font_size(settings.font_size);
+        }
         // 原版这些设置都是实时生效的：setKeyboardCursorShape /
         // setBlinkingCursor / setHistorySize（termwidget.cpp:1251-1258, 240-245）。
         let config_changed = sync_term_config(&mut self.term_config, &settings);
@@ -1581,20 +1611,16 @@ impl Terminal {
             return;
         }
         if self.matches("terminal/zoom_in", keystroke) {
-            self.settings.font_size = (self.settings.font_size + 1).min(48);
-            self.font_size = Self::font_px(self.settings.font_size);
-            cx.notify();
+            self.zoom_font(1, cx);
             return;
         }
         if self.matches("terminal/zoom_out", keystroke) {
-            self.settings.font_size = (self.settings.font_size - 1).max(6);
-            self.font_size = Self::font_px(self.settings.font_size);
-            cx.notify();
+            self.zoom_font(-1, cx);
             return;
         }
         if self.matches("terminal/default_size", keystroke) {
-            self.settings.font_size = 11;
-            self.font_size = Self::font_px(self.settings.font_size);
+            // 原版 Ctrl+0：page->setFontSize(Settings::fontSize())，回到设置里的字号。
+            self.font_point_size = fonts::clamp_font_size(self.settings.font_size);
             cx.notify();
             return;
         }
@@ -2157,22 +2183,14 @@ impl Focusable for Terminal {
 
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let font_family = self.settings.font.clone();
-        let face = font(if font_family.trim().is_empty() {
-            "Noto Sans Mono".to_string()
-        } else {
-            font_family
-        });
-        let font_id = window.text_system().resolve_font(&face);
-        let font_px = px(self.font_size);
-        self.cell_width = window
-            .text_system()
-            .ch_advance(font_id, font_px)
-            .unwrap_or(font_px * 0.62)
-            .as_f32()
-            .max(1.0);
-        self.line_height = (font_px.as_f32() * 1.38).max(self.cell_width * 1.2);
-        let line_height_px = px(self.line_height);
+        let face = Self::terminal_font(&self.settings.font);
+        // 原版 TerminalDisplay::fontChange：行高 = ascent+descent、
+        // 列宽 = REPCHAR 平均 advance 四舍五入（见 `fonts::measure_cell`）。
+        let metrics = fonts::measure_cell(window.text_system(), &face, self.font_point_size);
+        self.cell_width = metrics.cell_width;
+        self.line_height = metrics.line_height;
+        let font_px = px(metrics.font_px);
+        let line_height_px = px(metrics.line_height);
         let rows = self.build_rows(face, font_px, window);
         let selection = self.selection_rects();
         let search = self.search_ranges();
@@ -2544,11 +2562,10 @@ impl Render for Terminal {
                     && !event.modifiers.platform
                 {
                     if focused && this.settings.ctrl_scroll_zoom && dy != 0.0 {
-                        // 原版 zoomIn/zoomOut：滚轮向上放大、向下缩小，步长 1。
+                        // 原版 zoomIn/zoomOut：滚轮向上放大、向下缩小，步长 1，
+                        // 只改本终端显示字号（不写回设置）。
                         let delta = if dy > 0.0 { 1 } else { -1 };
-                        this.settings.font_size = (this.settings.font_size + delta).clamp(6, 48);
-                        this.font_size = Self::font_px(this.settings.font_size);
-                        cx.notify();
+                        this.zoom_font(delta, cx);
                     }
                     return;
                 }

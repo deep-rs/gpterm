@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::fonts;
+
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -146,6 +148,9 @@ pub struct Settings {
     pub blurred_background: bool,
     pub font: String,
     pub font_size: i32,
+    /// 配置文件里是否显式写过 `basic.interface.font`。原版只在“使用默认字体”
+    /// 时检查字体是否可用并换成系统 fixed 字体，用户显式设置的值不动。
+    pub font_from_config: bool,
     pub theme: String,
     pub expand_theme: String,
     pub tab_title_format: String,
@@ -217,6 +222,10 @@ impl Settings {
             m
         };
         let shell = store.get_or("advanced.shell", "default_shell", "$SHELL");
+        // 字体默认值与原版一致；是否“使用默认字体”要留给窗口层判断，
+        // 系统没有 Noto Sans Mono 时换成系统 fixed 字体（settings.cpp:111-118）。
+        let configured_font = store.get("basic.interface", "font");
+        let font_from_config = configured_font.is_some();
         // 原版 Settings 构造：colorScheme 非 Light/Dark 时强制 Dark 并清空扩展主题
         // （首次运行默认值 Linux、配置文件损坏都走这条路径）。
         let raw_theme = store.get_or("basic.interface", "theme", "Dark");
@@ -230,8 +239,13 @@ impl Settings {
         Self {
             opacity: int("basic.interface", "opacity", 100),
             blurred_background: boolean("basic.interface", "blurred_background", false),
-            font: store.get_or("basic.interface", "font", "Noto Sans Mono"),
-            font_size: int("basic.interface", "font_size", 11),
+            font: configured_font.unwrap_or_else(|| fonts::DEFAULT_FONT_FAMILY.to_string()),
+            font_size: fonts::clamp_font_size(int(
+                "basic.interface",
+                "font_size",
+                fonts::DEFAULT_FONT_SIZE,
+            )),
+            font_from_config,
             theme,
             expand_theme,
             tab_title_format: store.get_or("basic.tab_title", "tab_title_format", "%w"),

@@ -4,6 +4,7 @@
 mod app;
 mod cli;
 mod config;
+mod fonts;
 mod icons;
 mod keys;
 mod terminal;
