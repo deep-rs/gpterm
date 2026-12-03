@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T21:13:37+08:00",
+  "updated": "2026-12-03T23:05:10+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 9
+    "used_rounds": 11
   },
   "milestones": [
     {
@@ -466,7 +466,7 @@
       "id": "T14",
       "title": "终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T10"
       ],
@@ -484,12 +484,12 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:26+08:00",
-      "updated": "2026-12-03T14:43:26+08:00"
+      "updated": "2026-12-03T21:57:39+08:00"
     },
     {
       "id": "T15",

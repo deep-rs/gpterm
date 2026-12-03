@@ -2,7 +2,7 @@
   "version": 1,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-03T21:15:40+08:00",
+  "updated": "2026-12-03T21:57:58+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
@@ -105,11 +105,27 @@
       "ended": "2026-12-03T21:15:40+08:00",
       "handoff": ".relay/journal/HANDOFF-007.md",
       "status": "done"
+    },
+    {
+      "n": 13,
+      "session_id": "sess_b5d6d40d-c578-4487-aab6-b3259447e086",
+      "started": "2026-12-03T21:16:34+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 14,
+      "session_id": "sess_c6623b32-ae5b-4b47-92ca-73c095bc8ee3",
+      "started": "2026-12-03T21:57:53+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
     }
   ],
   "inject": {
-    "hash": "a16bdc2ec594",
+    "hash": "70a8607938fb",
     "rounds": 1,
-    "at": "2026-12-03T20:37:46+08:00"
+    "at": "2026-12-03T21:57:58+08:00"
   }
 }
