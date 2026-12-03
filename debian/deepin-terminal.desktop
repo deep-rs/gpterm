@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Deepin Terminal
+GenericName=Terminal
+Comment=Use the command line
+Exec=deepin-terminal %u
+TryExec=deepin-terminal
+Icon=deepin-terminal
+Terminal=false
+StartupNotify=false
+Categories=Utility;System;TerminalEmulator;

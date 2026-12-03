@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+
+export DH_VERBOSE = 1
+export CARGO_NET_OFFLINE = true
+export CARGO_TERM_COLOR = never
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+
+override_dh_auto_build:
+	cargo build --release --offline --locked
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	install -D -m 0755 target/release/deepin-terminal \
+		debian/deepin-terminal/usr/bin/deepin-terminal
+	install -D -m 0644 debian/deepin-terminal.desktop \
+		debian/deepin-terminal/usr/share/applications/deepin-terminal.desktop
+	install -D -m 0644 assets/icons/logo/deepin-terminal.svg \
+		debian/deepin-terminal/usr/share/icons/hicolor/scalable/apps/deepin-terminal.svg
+	install -d debian/deepin-terminal/usr/share/deepin-terminal/color-schemes
+	cp -a assets/color-schemes/. \
+		debian/deepin-terminal/usr/share/deepin-terminal/color-schemes/
+	install -d debian/deepin-terminal/usr/share/deepin-terminal/icons
+	cp -a assets/icons/. debian/deepin-terminal/usr/share/deepin-terminal/icons/

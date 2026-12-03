@@ -1,0 +1,16 @@
+Source: deepin-terminal
+Section: x11
+Priority: optional
+Maintainer: Deepin Terminal Rust Port <maintainer@example.com>
+Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config,
+ libdbus-1-dev, libfontconfig1-dev, libfreetype6-dev, libgl-dev,
+ libwayland-dev, libx11-dev, libxcb1-dev, libxkbcommon-dev
+Standards-Version: 4.6.2
+Homepage: https://github.com/linuxdeepin/deepin-terminal
+
+Package: deepin-terminal
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Deepin Terminal re-implemented with dtk-gpui
+ A terminal emulator matching the Deepin Terminal user interface and
+ behaviour, implemented in Rust on top of GPUI Kit and dtk-gpui.

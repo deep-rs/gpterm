@@ -1,0 +1,30 @@
+# Rust 构建产物
+/target/
+**/*.rs.bk
+
+# Debian 打包中间产物 / 安装树
+/debian/deepin-terminal/
+/debian/.debhelper/
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.substvars
+/debian/*.debhelper
+/debian/*.debhelper.log
+/*.deb
+/*.dsc
+/*.tar.*
+/*.buildinfo
+/*.changes
+
+# 会话接力运行时状态（计划/发现/交接文档仍纳入版本库）
+/.relay/work/
+/.relay/heartbeat
+/.relay/chain.lock
+
+# 编辑器与系统杂项
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

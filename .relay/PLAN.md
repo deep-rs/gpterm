@@ -1,0 +1,52 @@
+# 项目计划：deepin-terminal
+
+<!-- 本文件是接力的「计划层」真相源：里程碑完成就勾选，决策与死路只追加不删改。
+     全部完成或终止时：在文件顶部另起一行写入「退出标记」——HTML 注释内写 RELAY:EXIT
+     （格式见仓库 README / /relay complete 的指引），无人值守链式会话据此停止。 -->
+
+## 目标与范围
+
+用 Rust 在 GPUI Kit + dtk-gpui 上 1:1 复刻 deepin-terminal 6.5.22（Qt/DTK 版）的功能与交互，
+应用版本从 6.6.0 起；最终交付可替代原版的二进制与 deb 包，并作为 dtk-gpui 的真实应用验证。
+
+- 功能范围：以 `~/work/repo/deepin-terminal`（tag 6.5.22）为唯一基线做完整功能对齐；
+  不追平系统已装的 6.5.40，不新增 6.5.22 之外的功能。
+- 兼容范围：读取/写回原版 `config.conf`、`server-config.conf`、`customTheme.colorscheme`、
+  `wininfo-config.conf` 等用户数据时不得丢失或破坏原版可读性。
+- 组件边界：缺失的控件/能力优先在 `../dtk-gpui` 补齐，不在本应用内临时绕过；不 fork gpui-kit。
+- 工程范围：项目纳入 git；先补 README、AGENTS、功能对照矩阵、门禁脚本与测试基线，再进入功能开发。
+- 平台：以 Linux/X11 为主；Wayland 专属行为不作为 6.5.22 功能对齐的阻塞项。
+
+## 里程碑
+
+- [ ] M1 工程基线与 6.6.0 版本 —— 验收：git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。
+- [ ] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
+- [ ] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
+- [ ] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
+- [ ] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
+- [ ] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
+- [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
+- [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
+## 当前焦点
+- 当前里程碑：M1
+- 下一步精确动作：在项目根执行 `git init`，写 `.gitignore`（排除 `target/`、`debian/deepin-terminal/`、`.relay/work/` 等），提交当前源码基线；随后补 README/AGENTS/docs/parity.md，并把版本统一到 6.6.0。
+
+## 阶段拆解（当前里程碑内，可选）
+
+<!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
+
+- [ ] T1 初始化 git 仓库、.gitignore 与源码基线提交
+- [ ] T2 补齐 README、AGENTS 与功能对照矩阵 docs/parity.md
+- [ ] T3 统一版本号到 6.6.0（Cargo/debian/About）
+- [ ] T4 补齐 src/*.rs 的 SPDX 许可头与 2026 版权年份
+- [ ] T5 清理编译警告并建立 scripts/check.sh 本地门禁
+
+## 决策与死路（追加式）
+- 2026-12-03 初始化计划。
+- 2026-12-03 用户确认目标：功能完整 1:1（以 6.5.22 为基线）；应用版本从 6.6.0 起，不追平系统 6.5.40，不新增功能。
+- 2026-12-03 用户确认：要做原版配置/数据适配；缺失控件在 dtk-gpui 里补；项目纳入 git，先补工程基线再开发。
+
+## 接力索引
+- 会话账本：`.relay/state.json`
+- 交接文档：`.relay/journal/HANDOFF-*.md`（以最新为准）
+- 约定：`.relay/` 建议纳入版本库（团队接力）；个人项目可自行 gitignore。
