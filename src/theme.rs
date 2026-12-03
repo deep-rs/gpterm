@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Terminal color schemes, ported from the Qt implementation's `.colorscheme`
 //! files. Those files are embedded at build time so the Rust binary has no
 //! runtime dependency on the C++ source tree.
@@ -35,8 +38,6 @@ impl Rgb {
 
 #[derive(Clone, Debug)]
 pub struct ColorScheme {
-    pub id: &'static str,
-    pub label: &'static str,
     pub light_ui: bool,
     pub background: Rgb,
     pub foreground: Rgb,
@@ -146,13 +147,11 @@ fn parse_scheme(source: &str) -> (Rgb, Rgb, [Rgb; 16]) {
 }
 
 pub fn scheme(id: &str) -> ColorScheme {
-    for (key, label, light_ui, source) in SOURCES {
+    for (key, _label, light_ui, source) in SOURCES {
         if key == id {
             let (background, foreground, colors) = parse_scheme(source);
             let cursor = if light_ui { Rgb::new(0, 0, 0) } else { foreground };
             return ColorScheme {
-                id: key,
-                label,
                 light_ui,
                 background,
                 foreground,
@@ -175,8 +174,6 @@ pub fn custom_scheme() -> Option<ColorScheme> {
         .map(|l| l.split_once('=').unwrap().1.trim().eq_ignore_ascii_case("light"))
         .unwrap_or(false);
     Some(ColorScheme {
-        id: "Custom Theme",
-        label: "自定义主题",
         light_ui,
         background,
         foreground,

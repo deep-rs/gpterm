@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Main window shell: titlebar, tabs, split panes, menus, dialogs and panels.
 
 use crate::cli::Cli;
@@ -17,8 +20,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AnyElement, AnyWindowHandle, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, SharedString, Styled, WeakEntity, Window, div, hsla, px,
+    AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
 use std::rc::Rc;
 
@@ -49,19 +52,6 @@ impl SplitNode {
             terminal,
             children: Vec::new(),
             vertical: true,
-            active: 0,
-        }
-    }
-
-    fn group(vertical: bool, children: Vec<SplitNode>) -> Self {
-        Self {
-            pane_id: children.first().map(|c| c.pane_id).unwrap_or(0),
-            terminal: children
-                .first()
-                .map(|c| c.terminal.clone())
-                .unwrap_or_else(|| unreachable!()),
-            children,
-            vertical,
             active: 0,
         }
     }
@@ -217,7 +207,6 @@ struct Inputs {
 pub struct MainWindow {
     settings: Settings,
     scheme: ColorScheme,
-    window_handle: AnyWindowHandle,
     tabs: Vec<TabState>,
     active_tab: usize,
     tab_state: Entity<TabBarState>,
@@ -259,7 +248,6 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let window_handle = window.window_handle();
         let tab_state = cx.new(|_| TabBarState::new(Vec::new()));
         let make_input = |value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
@@ -296,7 +284,7 @@ impl MainWindow {
             if matches!(event, InputEvent::Change) {
                 let query = search.read(cx).value().to_string();
                 let _ = weak.update(cx, |this, cx| {
-                    if let Some(term) = this.active_terminal(cx) {
+                    if let Some(term) = this.active_terminal() {
                         term.update(cx, |term, cx| {
                             term.set_search(query, this.search_case_sensitive, cx)
                         });
@@ -312,7 +300,6 @@ impl MainWindow {
         let mut this = Self {
             settings,
             scheme,
-            window_handle,
             tabs: Vec::new(),
             active_tab: 0,
             tab_state,
@@ -345,7 +332,7 @@ impl MainWindow {
         this
     }
 
-    fn active_terminal(&self, cx: &App) -> Option<Entity<Terminal>> {
+    fn active_terminal(&self) -> Option<Entity<Terminal>> {
         self.tabs.get(self.active_tab).map(|tab| tab.active_terminal())
     }
 
@@ -803,7 +790,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
         TitlebarMenu::new("main-menu")
             .items(vec![
@@ -816,7 +803,7 @@ impl MainWindow {
                 TitlebarMenuItem::new("关于"),
                 TitlebarMenuItem::new("退出"),
             ])
-            .on_item(move |index, window, cx| {
+            .on_item(move |index, _window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.menu_open = false;
                     match index {
@@ -830,16 +817,14 @@ impl MainWindow {
                         7 => cx.quit(),
                         _ => {}
                     }
-                    let _ = window;
                     cx.notify();
                 });
             })
             .into_any_element()
     }
 
-    fn render_search_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
-        let input = self.search_input.clone();
         div()
             .flex()
             .items_center()
@@ -856,7 +841,7 @@ impl MainWindow {
                     .on_change(move |checked, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.search_case_sensitive = *checked;
-                            if let Some(term) = this.active_terminal(cx) {
+                            if let Some(term) = this.active_terminal() {
                                 let query = this.search_input.read(cx).value().to_string();
                                 term.update(cx, |term, cx| term.set_search(query, *checked, cx));
                             }
@@ -867,7 +852,7 @@ impl MainWindow {
             .child(
                 PushButton::new("search-prev", "上一个")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(term) = this.active_terminal(cx) {
+                        if let Some(term) = this.active_terminal() {
                             term.update(cx, |term, cx| term.find_next(true, cx));
                         }
                     })),
@@ -875,7 +860,7 @@ impl MainWindow {
             .child(
                 PushButton::new("search-next", "下一个")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(term) = this.active_terminal(cx) {
+                        if let Some(term) = this.active_terminal() {
                             term.update(cx, |term, cx| term.find_next(false, cx));
                         }
                     })),
@@ -884,10 +869,10 @@ impl MainWindow {
                 IconButton::new("search-close", DtkIcon::from_theme("window-close"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.search_open = false;
-                        if let Some(term) = this.active_terminal(cx) {
+                        if let Some(term) = this.active_terminal() {
                             term.update(cx, |term, cx| term.set_search(String::new(), false, cx));
                         }
-                        cx.focus_view(&term_handle(this, cx), window);
+                        cx.focus_view(&term_handle(this), window);
                         cx.notify();
                     })),
             )
@@ -1313,8 +1298,8 @@ fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>
     cx.notify();
 }
 
-fn term_handle(this: &MainWindow, cx: &App) -> Entity<Terminal> {
-    this.active_terminal(cx).expect("no active terminal")
+fn term_handle(this: &MainWindow) -> Entity<Terminal> {
+    this.active_terminal().expect("no active terminal")
 }
 
 fn expand_title(format: &str, title: &str, cwd: &str) -> String {
@@ -1494,7 +1479,7 @@ impl Render for MainWindow {
             }))
             .child(titlebar);
         if self.search_open {
-            root = root.child(self.render_search_bar(window, cx));
+            root = root.child(self.render_search_bar(cx));
         }
         root = root.child(
             div()
@@ -1537,7 +1522,7 @@ impl Render for MainWindow {
                     .absolute()
                     .right(px(120.))
                     .top(px((tb_h - 1.0) as f32))
-                    .child(self.menu(window, cx)),
+                    .child(self.menu(cx)),
             );
         }
         root = root.child(self.render_dialog(window, cx));

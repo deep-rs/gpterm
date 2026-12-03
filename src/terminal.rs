@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! PTY backend and terminal view. The emulation state lives in
 //! `alacritty_terminal::Term`; this module feeds it from a PTY reader thread
 //! and renders the grid with GPUI's text system on a canvas.
@@ -15,11 +18,10 @@ use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender, unbounded};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Element, Entity, FocusHandle,
-    Focusable, Font, FontStyle, FontWeight, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
-    ShapedLine, Styled, Task, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill,
-    font, hsla, px, rgb, size,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    Font, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, ShapedLine, Styled, Task, TextAlign, TextRun,
+    UnderlineStyle, Window, canvas, div, fill, font, hsla, px, size,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
@@ -38,6 +40,8 @@ pub enum TerminalAction {
     NewTerminal { vertical: bool },
     ClosePane,
     CloseOtherPanes,
+    /// 由 M4 的分屏点击/焦点路径构造。
+    #[allow(dead_code)]
     FocusPane(usize),
     FocusPaneRelative(i32),
     NextTab,
@@ -47,10 +51,14 @@ pub enum TerminalAction {
     ToggleFullscreen,
     RenameTab,
     OpenFind,
+    /// 由 M5 的设置快捷键构造。
+    #[allow(dead_code)]
     OpenSettings,
     OpenRemote,
     OpenCommands,
     OpenHelp,
+    /// 由 M7 的菜单/DBus 路径构造。
+    #[allow(dead_code)]
     Quit,
 }
 
@@ -168,7 +176,6 @@ pub struct Terminal {
     pub initial_title: Option<String>,
     pub command: Option<Vec<String>>,
     pub workdir: Option<String>,
-    pub shell: String,
     focus_handle: FocusHandle,
     bounds: Bounds<Pixels>,
     font_size: f32,
@@ -181,7 +188,6 @@ pub struct Terminal {
     search_case_sensitive: bool,
     context_menu: Option<Point<Pixels>>,
     action_handler: Option<ActionHandler>,
-    pending_clipboard: Vec<String>,
 }
 
 impl Terminal {
@@ -295,7 +301,6 @@ impl Terminal {
             initial_title: title,
             command,
             workdir,
-            shell,
             focus_handle: cx.focus_handle(),
             bounds: Bounds {
                 origin: Point::new(px(0.), px(0.)),
@@ -311,7 +316,6 @@ impl Terminal {
             search_case_sensitive: false,
             context_menu: None,
             action_handler: None,
-            pending_clipboard: Vec::new(),
         };
         let mut this = this;
         this.start_blink(window, cx);
@@ -524,10 +528,14 @@ impl Terminal {
             .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
     }
 
+    /// 进程退出状态，由 M3 的“退出后自动关闭/提示”逻辑消费。
+    #[allow(dead_code)]
     pub fn is_exited(&self) -> bool {
         self.exited
     }
 
+    /// 同上，留给 M3 的退出码展示。
+    #[allow(dead_code)]
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
     }
@@ -1026,7 +1034,6 @@ impl Terminal {
                         }
                         Some((key, current_len)) => {
                             push_run(&mut runs, *key, *current_len);
-                            current = None;
                             text.push_str(&chunk);
                             current = Some((style, len));
                         }
@@ -1131,10 +1138,9 @@ impl Terminal {
             .collect()
     }
 
-    fn paint_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn paint_context_menu(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         use dtk_gpui::widgets::{TitlebarMenu, TitlebarMenuItem};
         let weak = cx.weak_entity();
-        let this = self.context_menu.unwrap_or(Point::new(px(0.), px(0.)));
         TitlebarMenu::new("terminal-context-menu")
             .items(vec![
                 TitlebarMenuItem::new("复制"),
@@ -1429,7 +1435,7 @@ impl Render for Terminal {
                 }
                 cx.notify();
             }))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, cx| {
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, event: &MouseUpEvent, _, _cx| {
                 let mods = KeyModifiers {
                     control: event.modifiers.control,
                     shift: event.modifiers.shift,

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Keyboard to terminal escape-sequence encoding (xterm/ANSI compatible).
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -191,24 +194,6 @@ pub fn matches_shortcut(
         && alt == want_alt
         && meta == want_meta
         && key_matches
-}
-
-/// Mouse events encoded in the classic X10 / UTF-8 extended form.
-pub fn encode_mouse(x: u16, y: u16, button: u8, press: bool, modifiers: Modifiers) -> Vec<u8> {
-    let mut cb = button;
-    if !press {
-        cb += 3;
-    }
-    if modifiers.shift {
-        cb |= 4;
-    }
-    if modifiers.meta {
-        cb |= 8;
-    }
-    if modifiers.control {
-        cb |= 16;
-    }
-    format!("\x1b[M{}{}{}", (cb + 32) as u8 as char, (x + 33) as u8 as char, (y + 33) as u8 as char).into_bytes()
 }
 
 #[cfg(test)]

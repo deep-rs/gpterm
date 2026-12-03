@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T14:57:02+08:00",
+  "updated": "2026-12-03T15:01:39+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -125,7 +125,7 @@
       "id": "T3",
       "title": "统一版本号到 6.6.0（Cargo/debian/About）",
       "milestone": "M1",
-      "status": "todo",
+      "status": "done",
       "depends": [],
       "verify": {
         "type": "shell",
@@ -139,10 +139,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:05+08:00",
       "updated": "2026-12-03T14:43:05+08:00"
     },
@@ -150,7 +153,7 @@
       "id": "T4",
       "title": "补齐 src/*.rs 的 SPDX 许可头与 2026 版权年份",
       "milestone": "M1",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T1"
       ],
@@ -166,18 +169,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:05+08:00",
-      "updated": "2026-12-03T14:43:05+08:00"
+      "updated": "2026-12-03T15:01:12+08:00"
     },
     {
       "id": "T5",
       "title": "清理编译警告并建立 scripts/check.sh 本地门禁",
       "milestone": "M1",
-      "status": "todo",
+      "status": "doing",
       "depends": [
         "T1",
         "T3"
@@ -195,11 +201,11 @@
       },
       "crash_count": 0,
       "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
+      "claimed_by": "sess_de11347c-886c-45d2-9322-dde05838064f",
+      "claimed_at": "2026-12-03T15:01:39+08:00",
       "result": null,
       "created": "2026-12-03T14:43:05+08:00",
-      "updated": "2026-12-03T14:43:05+08:00"
+      "updated": "2026-12-03T15:01:39+08:00"
     },
     {
       "id": "T6",

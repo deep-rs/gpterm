@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! App icons rendered from the original Deepin Terminal SVG assets.
 //!
 //! The reference application resolves `deepin-terminal` through the system
@@ -51,11 +54,3 @@ pub fn app_icon(size: f32, window: &mut Window, _cx: &mut App) -> AnyElement {
     }
 }
 
-/// The original built-in theme icon, when a themed variant is desirable.
-pub fn builtin_icon(light: &'static [u8], dark: &'static [u8], dark_theme: bool, size: f32, window: &mut Window) -> AnyElement {
-    let bytes = if dark_theme { dark } else { light };
-    match rasterize_svg_cached(bytes, size, window, 2) {
-        Some(image) => img(image).w(px(size)).h(px(size)).into_any_element(),
-        None => gpui_kit::div().w(px(size)).h(px(size)).into_any_element(),
-    }
-}

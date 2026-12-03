@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Minimal CLI compatible with the options most users of deepin-terminal rely
 //! on: `deepin-terminal [-e command args...] [--workdir DIR] [-t TITLE]`.
 

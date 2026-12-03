@@ -28,3 +28,8 @@
 *~
 .idea/
 .vscode/
+
+# 会话接力看板（由 relay.js 从 plan.json 生成）
+/.relay/board.html
+/.relay/board.json
+/.relay/board.md

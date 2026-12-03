@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Settings persistence. The layout follows the original deepin-terminal
 //! `~/.config/deepin/deepin-terminal/*.conf` files, so existing user settings are
 //! picked up when running this implementation.
@@ -6,7 +9,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
@@ -367,6 +370,3 @@ impl WindowState {
     }
 }
 
-pub fn exists(path: &Path) -> bool {
-    path.exists()
-}

@@ -83,7 +83,7 @@
 | 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
 | 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
-| 6.5 | 单测/门禁 `scripts/check.sh` | `tests/` | `src/keys.rs` 单测 | 🟡 | M1 建立 |
+| 6.5 | 单测/门禁 `scripts/check.sh` | `tests/` | `scripts/check.sh`、`src/keys.rs` 单测 | ✅ | `bash scripts/check.sh` 通过（版本一致性/产物入库/零警告/单测） |
 
 ## 已知重点差异（按优先级）
 
