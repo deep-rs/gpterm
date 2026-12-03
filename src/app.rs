@@ -288,17 +288,17 @@ impl MainWindow {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("新标题"));
         let search = search_input.clone();
-        let weak = cx.weak_entity();
-        let search_subscription = cx.subscribe(&search_input, move |_, _, event: &InputEvent, cx| {
+        // 注意：订阅回调的第一个参数就是 MainWindow 的可变借用。
+        // 这里不能再 `weak.update(...)` 原地更新自己，否则 GPUI 会报
+        // “cannot update MainWindow while it is already being updated”。
+        let search_subscription = cx.subscribe(&search_input, move |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let query = search.read(cx).value().to_string();
-                let _ = weak.update(cx, |this, cx| {
-                    if let Some(term) = this.active_terminal() {
-                        term.update(cx, |term, cx| {
-                            term.set_search(query, this.search_case_sensitive, cx)
-                        });
-                    }
-                });
+                if let Some(term) = this.active_terminal() {
+                    term.update(cx, |term, cx| {
+                        term.set_search(query, this.search_case_sensitive, cx)
+                    });
+                }
             }
         });
 
@@ -329,7 +329,8 @@ impl MainWindow {
             dialog: None,
             search_open: false,
             search_input,
-            search_case_sensitive: false,
+            // 原版搜索固定区分大小写（`Qt::CaseSensitive`），默认勾选保持一致。
+            search_case_sensitive: true,
             rename_input,
             inputs,
             servers: ServerConfig::load(),

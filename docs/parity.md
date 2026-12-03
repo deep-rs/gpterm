@@ -43,7 +43,7 @@
 | 3.1 | PTY 创建、shell 启动、`-e` 执行 | `src/views/termwidget.cpp` | `src/terminal.rs`（portable-pty） | 🟡 | |
 | 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs`（`ExitPolicy`）、`src/app.rs`（`handle_child_exit`） | ✅ | T10：默认自动关闭；`-e` 隐含 keep-open；`-C` 非 keep-open 自动补 `exit`；keep-open 打印提示、任意键退出；Xvfb 实测 + 5 项单测。非 0 退出的标题反馈待 M4 的 `%w` 语义修正 |
 | 3.3 | 终端仿真（滚动回看、选区、URL） | `termwidget.cpp`（Qt 内置） | `src/terminal.rs`（alacritty_terminal） | 🟡 | |
-| 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | 🟡 | |
+| 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | ✅ | T11：全历史（含 scrollback）子串匹配；next/prev 按原版方向并在端点回绕；命中行滚到视口顶部并选中高亮；原版固定区分大小写（默认勾选，保留复选框作为开关）。7 项搜索单测 + Xvfb 实测（row 42 回滚、双向回绕、大小写） |
 | 3.5 | 光标形状与闪烁 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
 | 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
 | 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |

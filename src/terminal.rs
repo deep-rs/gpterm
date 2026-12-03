@@ -10,7 +10,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as TermPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
-use alacritty_terminal::term::cell::Cell;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{
     ClearMode, Color, Handler, NamedColor, Processor, Rgb as VteRgb,
 };
@@ -164,6 +164,122 @@ impl ExitDisposition {
     }
 }
 
+/// 搜索命中：网格绝对坐标，`end` 为包含端（与 alacritty 选择语义一致）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SearchMatch {
+    start: TermPoint,
+    end: TermPoint,
+}
+
+/// 大小写不敏感比较：按字符折叠，不改变字符数量。
+fn char_eq_fold(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase())
+}
+
+/// 一行可搜索文本：`(字符, 网格列)`。跳过宽字符占位单元（原版解码器按
+/// 字符宽度推进），并裁掉行尾空白（`PlainTextDecoder` 默认不保留尾随空白）。
+fn line_search_cells<T>(term: &Term<T>, line: Line, cols: usize) -> Vec<(char, usize)> {
+    let row = &term.grid()[line];
+    let mut cells = Vec::with_capacity(cols);
+    for col in 0..cols {
+        let cell = &row[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        cells.push((cell.c, col));
+    }
+    while matches!(cells.last(), Some((' ', _))) {
+        cells.pop();
+    }
+    cells
+}
+
+/// 逐字符子串匹配，返回 `(起始列, 结束列)`（含结束列）。
+/// 与原版 `HistorySearch` 一致：非正则、命中不重叠、可区分大小写。
+fn find_cell_matches(
+    cells: &[(char, usize)],
+    needle: &[char],
+    case_sensitive: bool,
+) -> Vec<(usize, usize)> {
+    if needle.is_empty() || cells.len() < needle.len() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut start = 0;
+    while start + needle.len() <= cells.len() {
+        let hit = needle.iter().enumerate().all(|(offset, expected)| {
+            let actual = cells[start + offset].0;
+            if case_sensitive {
+                actual == *expected
+            } else {
+                char_eq_fold(actual, *expected)
+            }
+        });
+        if hit {
+            found.push((cells[start].1, cells[start + needle.len() - 1].1));
+            // 原版下一个命中从本次结束之后继续，重叠命中会被跳过。
+            start += needle.len();
+        } else {
+            start += 1;
+        }
+    }
+    found
+}
+
+/// 遍历整个网格（scrollback + 屏幕），范围与原版 `HistorySearch` 相同。
+fn search_term_matches<T>(
+    term: &Term<T>,
+    cols: usize,
+    query: &str,
+    case_sensitive: bool,
+) -> Vec<SearchMatch> {
+    let needle: Vec<char> = query.chars().collect();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let (top, bottom) = {
+        let grid = term.grid();
+        (grid.topmost_line().0, grid.bottommost_line().0)
+    };
+    let mut found = Vec::new();
+    for line in top..=bottom {
+        let cells = line_search_cells(term, Line(line), cols);
+        for (start, end) in find_cell_matches(&cells, &needle, case_sensitive) {
+            found.push(SearchMatch {
+                start: TermPoint::new(Line(line), Column(start)),
+                end: TermPoint::new(Line(line), Column(end)),
+            });
+        }
+    }
+    found
+}
+
+/// 原版方向语义：向后取严格在锚点之后的命中，向前取严格在锚点之前的命中，
+/// 到端点回绕到另一端。锚点由当前命中或光标给出。
+fn pick_search_match(
+    matches: &[SearchMatch],
+    anchor: TermPoint,
+    backwards: bool,
+) -> Option<SearchMatch> {
+    if backwards {
+        matches
+            .iter()
+            .rev()
+            .find(|m| m.start < anchor)
+            .or_else(|| matches.last())
+            .copied()
+    } else {
+        matches
+            .iter()
+            .find(|m| m.start > anchor)
+            .or_else(|| matches.first())
+            .copied()
+    }
+}
+
 #[derive(Clone)]
 enum Notice {
     Title(String),
@@ -292,6 +408,8 @@ pub struct Terminal {
     selecting: bool,
     search_query: String,
     search_case_sensitive: bool,
+    /// 上一次 next/prev 的命中：既作为高亮（选中）范围，也作为下一次搜索的锚点。
+    search_current: Option<SearchMatch>,
     context_menu: Option<Point<Pixels>>,
     action_handler: Option<ActionHandler>,
 }
@@ -428,7 +546,9 @@ impl Terminal {
             blink_task: Task::ready(()),
             selecting: false,
             search_query: String::new(),
-            search_case_sensitive: false,
+            // 原版 `HistorySearch` 固定 `Qt::CaseSensitive`；复选框默认勾选以保持默认行为一致。
+            search_case_sensitive: true,
+            search_current: None,
             context_menu: None,
             action_handler: None,
         };
@@ -718,75 +838,59 @@ impl Terminal {
     }
 
     pub fn set_search(&mut self, query: String, case_sensitive: bool, cx: &mut Context<Self>) {
+        if query.is_empty() {
+            // 原版 `handleUpdateSearchKeyword`：关键词清空时清除选择与命中锚点。
+            self.search_current = None;
+            self.term.selection = None;
+        }
         self.search_query = query;
         self.search_case_sensitive = case_sensitive;
         cx.notify();
     }
 
+    /// 原版 `TermWidgetPage::handleFindNext/handleFindPrev` → `QTermWidget::search`。
+    /// 搜索范围是全历史；next 从上次命中结束处继续，prev 从上次命中开始处往前找，
+    /// 到端点回绕；命中后把该行滚到视口顶部并选中（高亮）。
     pub fn find_next(&mut self, backwards: bool, cx: &mut Context<Self>) {
         if self.search_query.is_empty() {
             return;
         }
-        let needle = if self.search_case_sensitive {
-            self.search_query.clone()
-        } else {
-            self.search_query.to_lowercase()
-        };
-        let offset = self.term.grid().display_offset();
-        let lines = self.rows;
-        let cols = self.cols;
-        let mut matches = Vec::new();
-        for row in 0..lines {
-            let mut text = String::new();
-            for col in 0..cols {
-                let point = alacritty_terminal::term::viewport_to_point(
-                    offset,
-                    alacritty_terminal::index::Point::new(row, Column(col)),
-                );
-                text.push(self.term.grid()[point].c);
-            }
-            let haystack = if self.search_case_sensitive {
-                text.clone()
-            } else {
-                text.to_lowercase()
-            };
-            let mut start = 0;
-            while let Some(pos) = haystack[start..].find(&needle) {
-                let byte = start + pos;
-                let col = text[..byte].chars().count();
-                matches.push((row, col));
-                start = byte + needle.len().max(1);
-                if matches.len() > 10000 {
-                    break;
-                }
-            }
-        }
-        if matches.is_empty() {
-            return;
-        }
+        let matches = search_term_matches(
+            &self.term,
+            self.cols,
+            &self.search_query,
+            self.search_case_sensitive,
+        );
         let cursor = self.term.grid().cursor.point;
-        let cursor_row = self::term_viewport_row(&self.term, cursor).unwrap_or(0);
-        let cursor_col = cursor.column.0;
-        let chosen = if backwards {
-            matches
-                .iter()
-                .rev()
-                .find(|(r, c)| *r < cursor_row || (*r == cursor_row && *c < cursor_col))
-                .or_else(|| matches.last())
-                .copied()
-        } else {
-            matches
-                .iter()
-                .find(|(r, c)| *r > cursor_row || (*r == cursor_row && *c > cursor_col))
-                .or_else(|| matches.first())
-                .copied()
-        };
-        if let Some((row, col)) = chosen {
-            let point = alacritty_terminal::term::viewport_to_point(offset, alacritty_terminal::index::Point::new(row, Column(col)));
-            self.term.grid_mut().cursor.point = point;
-            self.term.scroll_display(Scroll::Bottom);
+        let anchor = self
+            .search_current
+            .map(|found| if backwards { found.start } else { found.end })
+            .unwrap_or(cursor);
+        let Some(found) = pick_search_match(&matches, anchor, backwards) else {
+            // 原版 `noMatchFound`：清除旧选择（搜索框告警态待 dtk-gpui 支持）。
+            self.search_current = None;
+            self.term.selection = None;
             cx.notify();
-        }
+            return;
+        };
+        self.search_current = Some(found);
+        self.select_search_match(found);
+        self.scroll_search_hit_to_top(found.start.line);
+        cx.notify();
+    }
+
+    fn select_search_match(&mut self, found: SearchMatch) {
+        let mut selection = Selection::new(SelectionType::Simple, found.start, Side::Left);
+        selection.update(found.end, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
+    /// 原版 `ScreenWindow::scrollTo(startLine)`：命中行滚到视口顶部，越界钳制。
+    fn scroll_search_hit_to_top(&mut self, line: Line) {
+        let history = self.term.grid().history_size() as i32;
+        let target = (-line.0).clamp(0, history);
+        let current = self.term.grid().display_offset() as i32;
+        self.term.scroll_display(Scroll::Delta(target - current));
     }
 
     fn paste_text(&mut self, text: &str) {
@@ -1093,17 +1197,17 @@ impl Terminal {
     }
 
     fn build_rows(&self, font: Font, font_size: Pixels, window: &mut Window) -> Vec<ShapedLine> {
-        use alacritty_terminal::term::cell::Flags;
-
         let content = self.term.renderable_content();
+        let offset = self.term.grid().display_offset();
         let mut rows: Vec<Vec<alacritty_terminal::grid::Indexed<&Cell>>> =
             Vec::new();
         for cell in content.display_iter {
-            let row = cell.point.line.0;
-            if row < 0 {
+            // display_iter 给出网格绝对行（滚动到历史时为负），渲染要按视口行分组。
+            let Some(viewport) = alacritty_terminal::term::point_to_viewport(offset, cell.point)
+            else {
                 continue;
-            }
-            let row = row as usize;
+            };
+            let row = viewport.line;
             while rows.len() <= row {
                 rows.push(Vec::new());
             }
@@ -1276,41 +1380,20 @@ impl Terminal {
     }
 
     fn search_ranges(&self) -> Vec<Vec<(usize, usize)>> {
-        if self.search_query.is_empty() {
-            return Vec::new();
-        }
-        let needle = if self.search_case_sensitive {
-            self.search_query.clone()
-        } else {
-            self.search_query.to_lowercase()
-        };
+        let needle: Vec<char> = self.search_query.chars().collect();
         if needle.is_empty() {
             return Vec::new();
         }
+        let offset = self.term.grid().display_offset();
         (0..self.rows)
             .map(|row| {
-                let mut text = String::new();
-                for col in 0..self.cols {
-                    let point = alacritty_terminal::term::viewport_to_point(
-                        self.term.grid().display_offset(),
-                        alacritty_terminal::index::Point::new(row, Column(col)),
-                    );
-                    text.push(self.term.grid()[point].c);
-                }
-                let haystack = if self.search_case_sensitive {
-                    text.clone()
-                } else {
-                    text.to_lowercase()
-                };
-                let mut ranges = Vec::new();
-                let mut start = 0;
-                while let Some(pos) = haystack[start..].find(&needle) {
-                    let byte = start + pos;
-                    let col = text[..byte].chars().count();
-                    ranges.push((col, col + needle.chars().count()));
-                    start = byte + needle.len().max(1);
-                }
-                ranges
+                let line = alacritty_terminal::term::viewport_to_point(
+                    offset,
+                    alacritty_terminal::index::Point::new(row, Column(0)),
+                )
+                .line;
+                let cells = line_search_cells(&self.term, line, self.cols);
+                find_cell_matches(&cells, &needle, self.search_case_sensitive)
             })
             .collect()
     }
@@ -1422,6 +1505,19 @@ impl Render for Terminal {
                     );
                     let _ = line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
                 }
+                for (row, ranges) in search.iter().enumerate() {
+                    for (start, end) in ranges {
+                        let rect = Bounds {
+                            origin: Point::new(
+                                bounds.origin.x + px(*start as f32 * cell_width),
+                                bounds.origin.y + px(row as f32 * row_height),
+                            ),
+                            size: size(px((end + 1 - start) as f32 * cell_width), line_height_px),
+                        };
+                        window.paint_quad(fill(rect, search_color));
+                    }
+                }
+                // 选中的命中（上一次 next/prev 结果）画在黄色搜索高亮之上。
                 for (start_row, start_col, end_row, end_col) in selection {
                     for row in start_row..=end_row {
                         if row >= (bounds.size.height.as_f32() / row_height) as usize {
@@ -1441,18 +1537,6 @@ impl Render for Terminal {
                             },
                             selection_color,
                         ));
-                    }
-                }
-                for (row, ranges) in search.iter().enumerate() {
-                    for (start, end) in ranges {
-                        let rect = Bounds {
-                            origin: Point::new(
-                                bounds.origin.x + px(*start as f32 * cell_width),
-                                bounds.origin.y + px(row as f32 * row_height),
-                            ),
-                            size: size(px((end - start) as f32 * cell_width), line_height_px),
-                        };
-                        window.paint_quad(fill(rect, search_color));
                     }
                 }
                 if show_cursor {
@@ -1720,5 +1804,160 @@ mod exit_policy_tests {
             ExitPolicy::new(true).feedback("Terminal", None),
             ExitFeedback::Hint("Press any keys to exit")
         );
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::{
+        Listener, SearchMatch, char_eq_fold, find_cell_matches, pick_search_match,
+        search_term_matches,
+    };
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::index::{Column, Line, Point};
+    use alacritty_terminal::term::{Config as TermConfig, Term};
+    use alacritty_terminal::vte::ansi::Processor;
+
+    fn cells(text: &str) -> Vec<(char, usize)> {
+        text.chars()
+            .enumerate()
+            .map(|(index, c)| (c, index))
+            .collect()
+    }
+
+    fn needle(text: &str) -> Vec<char> {
+        text.chars().collect()
+    }
+
+    fn found(line: i32, col: usize, len: usize) -> SearchMatch {
+        SearchMatch {
+            start: Point::new(Line(line), Column(col)),
+            end: Point::new(Line(line), Column(col + len - 1)),
+        }
+    }
+
+    #[test]
+    fn search_matches_substring_without_overlap() {
+        let hay = cells("aaaa");
+        assert_eq!(
+            find_cell_matches(&hay, &needle("aa"), true),
+            vec![(0, 1), (2, 3)]
+        );
+        assert!(find_cell_matches(&hay, &needle("aaaaa"), true).is_empty());
+        assert!(find_cell_matches(&hay, &needle(""), true).is_empty());
+    }
+
+    #[test]
+    fn search_case_sensitivity_option() {
+        let hay = cells("Hello hello");
+        assert_eq!(
+            find_cell_matches(&hay, &needle("hello"), true),
+            vec![(6, 10)]
+        );
+        assert_eq!(
+            find_cell_matches(&hay, &needle("hello"), false),
+            vec![(0, 4), (6, 10)]
+        );
+        assert!(char_eq_fold('Ä', 'ä'));
+        assert!(!char_eq_fold('Ä', 'b'));
+    }
+
+    #[test]
+    fn search_maps_wide_chars_to_grid_columns() {
+        // 宽字符占位单元已跳过：字符序列第 3 个（a）在网格列 4。
+        let hay = vec![('中', 0), ('文', 2), ('a', 4), ('b', 5)];
+        assert_eq!(find_cell_matches(&hay, &needle("ab"), true), vec![(4, 5)]);
+        assert_eq!(find_cell_matches(&hay, &needle("中文"), true), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn search_trims_trailing_blank_cells() {
+        let mut hay = cells("abc   ");
+        while matches!(hay.last(), Some((' ', _))) {
+            hay.pop();
+        }
+        assert!(find_cell_matches(&hay, &needle("abc   "), true).is_empty());
+        assert_eq!(find_cell_matches(&hay, &needle("abc"), true), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn search_next_and_prev_wrap_across_history() {
+        // 历史行 -3 也在候选里：搜索范围是全历史而非视口。
+        let matches = vec![found(-3, 2, 3), found(0, 1, 3), found(1, 4, 3)];
+        let cursor = Point::new(Line(0), Column(0));
+
+        // next 从光标之后开始：命中 (0,1)。
+        assert_eq!(pick_search_match(&matches, cursor, false), Some(matches[1]));
+        // 从最后一处 next：回绕到最早一处。
+        assert_eq!(
+            pick_search_match(&matches, matches[2].end, false),
+            Some(matches[0])
+        );
+        // prev 从光标往前：先命中历史里较早的一处。
+        assert_eq!(pick_search_match(&matches, cursor, true), Some(matches[0]));
+        // 从中间命中 prev：取前一处。
+        assert_eq!(
+            pick_search_match(&matches, matches[1].start, true),
+            Some(matches[0])
+        );
+        // 从最早一处 prev：回绕到最后一处。
+        assert_eq!(
+            pick_search_match(&matches, matches[0].start, true),
+            Some(matches[2])
+        );
+    }
+
+    #[test]
+    fn search_next_starts_after_current_match_end() {
+        // 原版 next 从 endColumn+1 开始，紧邻的命中算下一个。
+        let matches = vec![found(0, 5, 2), found(0, 7, 2)];
+        assert_eq!(
+            pick_search_match(&matches, matches[0].end, false),
+            Some(matches[1])
+        );
+    }
+
+    struct TestDimensions {
+        screen: usize,
+        columns: usize,
+        history: usize,
+    }
+
+    impl Dimensions for TestDimensions {
+        fn total_lines(&self) -> usize {
+            self.screen + self.history
+        }
+
+        fn screen_lines(&self) -> usize {
+            self.screen
+        }
+
+        fn columns(&self) -> usize {
+            self.columns
+        }
+    }
+
+    #[test]
+    fn search_scans_scrollback_history() {
+        let dimensions = TestDimensions {
+            screen: 2,
+            columns: 20,
+            history: 10,
+        };
+        let config = TermConfig {
+            scrolling_history: dimensions.history,
+            ..TermConfig::default()
+        };
+        let mut term = Term::new(config, &dimensions, Listener::default());
+        let mut processor: Processor = Processor::new();
+        processor.advance(&mut term, b"alpha\r\nbeta\r\ngamma");
+
+        // alpha 已被顶进 scrollback（Line(-1)），仍能被找到。
+        let matches = search_term_matches(&term, dimensions.columns, "alpha", true);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].start, Point::new(Line(-1), Column(0)));
+
+        let matches = search_term_matches(&term, dimensions.columns, "gamma", true);
+        assert_eq!(matches, vec![found(1, 0, 5)]);
     }
 }
