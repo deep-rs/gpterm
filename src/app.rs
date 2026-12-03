@@ -9,7 +9,8 @@ use crate::config::{
 };
 use crate::fonts;
 use crate::terminal::{
-    ExitDisposition, ExitPolicy, LaunchOptions, MenuContext, Terminal, TerminalAction,
+    ExitDisposition, ExitPolicy, FocusDirection, LaunchOptions, MenuContext, Terminal,
+    TerminalAction,
 };
 use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
 use crate::titles;
@@ -24,8 +25,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
+    AnyElement, App, Bounds, Context, Entity, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Styled, WeakEntity, Window, div,
+    hsla, px,
 };
 use gpui_kit::Focusable;
 use std::rc::Rc;
@@ -48,11 +50,14 @@ enum DialogKind {
     ThemeMenu,
     Alert(String),
     /// 关闭前确认（原版 `Utils::showExitConfirmDialog`）：有前台进程在跑时
-    /// 关闭标签/其他标签必须先确认。
+    /// 关闭标签/分屏/其他标签/其他分屏都必须先确认。
     ConfirmClose {
         kind: CloseKind,
         count: usize,
         tab: usize,
+        /// 分屏类关闭的目标（`CloseKind::Pane` 是要关的窗格，
+        /// `CloseKind::OtherPanes` 是要保留的窗格）。
+        pane: Option<usize>,
     },
 }
 
@@ -60,6 +65,8 @@ enum DialogKind {
 enum CloseKind {
     Tab,
     OtherTabs,
+    Pane,
+    OtherPanes,
 }
 
 /// 标签条/“插入”按钮弹出的菜单（QMenu 弹层：窗口级遮罩 + 点击位置锚定）。
@@ -99,16 +106,19 @@ const REMOTE_INSERT_ITEMS: [(&str, &str); 5] = [
     ("shell设定的窗口标题：%w", "%w"),
 ];
 
-struct SplitNode {
+/// 分屏树：叶节点是一个窗格（生产代码里 `terminal` 是终端实体），内部节点
+/// 按 `vertical` 方向排布子节点（true=左右并排，对应原版 Qt Horizontal
+/// 分割器；false=上下叠放）。泛型只为让树算法可以脱离 GPUI 单测。
+struct SplitNode<T> {
     pane_id: usize,
-    terminal: Entity<Terminal>,
-    children: Vec<SplitNode>,
+    terminal: T,
+    children: Vec<SplitNode<T>>,
     vertical: bool,
     active: usize,
 }
 
-impl SplitNode {
-    fn pane(pane_id: usize, terminal: Entity<Terminal>) -> Self {
+impl<T: Clone> SplitNode<T> {
+    fn pane(pane_id: usize, terminal: T) -> Self {
         Self {
             pane_id,
             terminal,
@@ -122,7 +132,7 @@ impl SplitNode {
         self.children.is_empty()
     }
 
-    fn active_terminal(&self) -> Entity<Terminal> {
+    fn active_terminal(&self) -> T {
         if self.is_pane() {
             return self.terminal.clone();
         }
@@ -143,62 +153,126 @@ impl SplitNode {
         false
     }
 
-    fn split_active(&mut self, vertical: bool, new_node: SplitNode) -> bool {
+    fn split_active(&mut self, vertical: bool, new_node: SplitNode<T>) -> bool {
         if self.is_pane() {
             let old = SplitNode::pane(self.pane_id, self.terminal.clone());
-            self.children = if vertical {
-                vec![old, new_node]
-            } else {
-                vec![old, new_node]
-            };
+            self.children = vec![old, new_node];
             self.vertical = vertical;
-            self.active = 0;
-            self.pane_id = self.children[0].pane_id;
-            self.terminal = self.children[0].terminal.clone();
+            // 原版 `createSubSplit` 里 `setCurrentTerminal(newTerm)`：新分屏
+            // 创建后立即成为当前工作区并获得焦点。
+            self.active = 1;
+            self.sync_summary();
             return true;
         }
         let index = self.active.min(self.children.len().saturating_sub(1));
         if self.children[index].split_active(vertical, new_node) {
             self.active = index;
+            self.sync_summary();
             return true;
         }
         false
     }
 
+    /// 移除指定叶窗格；分屏容器只剩一个孩子时把该孩子提升上来
+    /// （原版 `closeSplit` 的 `replaceWidget`）。返回是否找到并移除。
+    ///
+    /// 提升后由兄弟子树的第一个终端接管焦点（原版 `nextTerm =
+    /// upSplit->findChild<TermWidget *>()` 后 `setFocus`），因此这里把
+    /// 兄弟的当前工作区重置为它的第一个叶窗格。
     fn remove_pane(&mut self, pane_id: usize) -> bool {
         if self.is_pane() {
             return false;
         }
-        let index = self.active.min(self.children.len().saturating_sub(1));
-        if self.children[index].remove_pane(pane_id) || self.children[index].pane_id == pane_id {
-            if self.children[index].is_pane() {
-                self.children.remove(index);
+        let Some(index) = self
+            .children
+            .iter()
+            .position(|child| child.is_pane() && child.pane_id == pane_id)
+        else {
+            let Some(index) = self
+                .children
+                .iter()
+                .position(|child| child.contains_pane(pane_id))
+            else {
+                return false;
+            };
+            if !self.children[index].remove_pane(pane_id) {
+                return false;
             }
-        } else {
-            for i in (0..self.children.len()).rev() {
-                if self.children[i].pane_id == pane_id {
-                    self.children.remove(i);
-                }
-            }
-        }
-        if self.children.is_empty() {
+            // 被移除窗格所在的子容器已收缩；活动索引仍指向同一孩子。
+            self.sync_summary();
             return true;
+        };
+        self.children.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        } else if self.active >= self.children.len() {
+            self.active = self.children.len().saturating_sub(1);
         }
         if self.children.len() == 1 {
-            let only = self.children.remove(0);
-            self.pane_id = only.pane_id;
-            self.terminal = only.terminal.clone();
-            self.children.clear();
-            self.active = 0;
+            let mut only = self.children.remove(0);
+            only.select_first();
+            *self = only;
             return true;
         }
-        self.active = self.active.min(self.children.len() - 1);
-        self.pane_id = self.children[self.active].pane_id;
-        self.terminal = self.children[self.active].terminal.clone();
+        self.sync_summary();
         true
     }
 
-    fn collect_terminals(&self, out: &mut Vec<Entity<Terminal>>) {
+    /// 内部节点的 `pane_id`/`terminal` 只是活动叶的镜像，随 `active` 重算。
+    fn sync_summary(&mut self) {
+        if self.is_pane() || self.children.is_empty() {
+            return;
+        }
+        let index = self.active.min(self.children.len() - 1);
+        self.pane_id = self.children[index].pane_id;
+        self.terminal = self.children[index].terminal.clone();
+    }
+
+    /// 把当前工作区路径重置为子树里的第一个叶窗格（原版 `findChild`
+    /// 取到的第一个 TermWidget）。
+    fn select_first(&mut self) {
+        if self.is_pane() {
+            return;
+        }
+        self.active = 0;
+        self.children[0].select_first();
+        self.sync_summary();
+    }
+
+    /// 原版 `TermWidget::getTermLayer()` 的层级与父分割器方向：
+    /// `layer` 从 1（未分屏）开始；`parent_vertical` 表示父容器是否左右
+    /// 排布（原版 `Qt::Horizontal` 分割器），只对第 2 层有意义。
+    fn pane_layout(&self, pane_id: usize) -> Option<(usize, Option<bool>)> {
+        fn walk<T: Clone>(
+            node: &SplitNode<T>,
+            pane_id: usize,
+            depth: usize,
+            parent_vertical: Option<bool>,
+        ) -> Option<(usize, Option<bool>)> {
+            if node.is_pane() {
+                return (node.pane_id == pane_id).then_some((depth, parent_vertical));
+            }
+            for child in &node.children {
+                if let Some(found) = walk(child, pane_id, depth + 1, Some(node.vertical)) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        walk(self, pane_id, 1, None)
+    }
+
+    /// 找到叶窗格对应的终端实体（分屏树中每个 pane_id 唯一）。
+    fn terminal_for(&self, pane_id: usize) -> Option<&T> {
+        if self.is_pane() {
+            return (self.pane_id == pane_id).then_some(&self.terminal);
+        }
+        self.children
+            .iter()
+            .find_map(|child| child.terminal_for(pane_id))
+    }
+
+    fn collect_terminals(&self, out: &mut Vec<T>) {
         if self.is_pane() {
             out.push(self.terminal.clone());
         } else {
@@ -234,17 +308,6 @@ impl SplitNode {
         }
     }
 
-    /// 是否有终端的右键菜单处于展开状态：窗口侧据此临时放开 overflow
-    /// 裁切，让菜单可以盖到标题栏区域。
-    fn any_context_menu_open(&self, cx: &App) -> bool {
-        if self.is_pane() {
-            return self.terminal.read(cx).context_menu_open();
-        }
-        self.children
-            .iter()
-            .any(|child| child.any_context_menu_open(cx))
-    }
-
     /// Keeps only the active pane, removing all siblings in this subtree.
     fn keep_only_active(&mut self) {
         if self.is_pane() {
@@ -257,9 +320,22 @@ impl SplitNode {
     }
 }
 
+impl SplitNode<Entity<Terminal>> {
+    /// 是否有终端的右键菜单处于展开状态：窗口侧据此临时放开 overflow
+    /// 裁切，让菜单可以盖到标题栏区域。
+    fn any_context_menu_open(&self, cx: &App) -> bool {
+        if self.is_pane() {
+            return self.terminal.read(cx).context_menu_open();
+        }
+        self.children
+            .iter()
+            .any(|child| child.any_context_menu_open(cx))
+    }
+}
+
 struct TabState {
     title: String,
-    root: SplitNode,
+    root: SplitNode<Entity<Terminal>>,
 }
 
 impl TabState {
@@ -490,6 +566,9 @@ impl MainWindow {
             this.new_tab_with(launch, window, cx);
         } else {
             this.adopt_tabs(initial_tabs, cx);
+            // 原版 `createWindowFromTermPage` 创建窗口后 `show()`：Qt 会把焦点
+            // 交给当前终端页；接管的终端实体不会重新构造，这里显式交还。
+            this.focus_active_terminal(window, cx);
         }
         this
     }
@@ -514,20 +593,33 @@ impl MainWindow {
         for (pane_id, terminal) in pane_terminals {
             self.menu_contexts
                 .insert(pane_id, terminal.read(cx).menu_context_handle());
-            let weak: WeakEntity<Self> = cx.weak_entity();
-            let exit_weak = weak.clone();
-            terminal.update(cx, |term, _| {
-                term.set_action_handler(Rc::new(move |action, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.handle_terminal_action(action, window, cx));
-                }));
-                term.set_exit_handler(Rc::new(move |pane_id, exit_code, cx| {
-                    let _ = exit_weak.update(cx, |this, cx| {
-                        this.handle_child_exit(pane_id, exit_code, cx)
-                    });
-                }));
-            });
+            self.bind_terminal_handlers(&terminal, cx);
         }
         self.sync_tab_state(cx);
+    }
+
+    /// 绑定终端的窗口侧回调（动作/退出）。动作统一推迟到本次更新结束之后
+    /// 再执行：键盘/焦点路径是在 Terminal 自己的 update 里同步派发的，而
+    /// 窗口侧处理分屏/关闭/焦点时会读取或更新同一个终端实体，直接在借用
+    /// 内执行会触发 gpui 的 double-lease panic（与右键菜单动作同一原因）。
+    fn bind_terminal_handlers(&self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
+        let weak: WeakEntity<Self> = cx.weak_entity();
+        let exit_weak = weak.clone();
+        terminal.update(cx, |term, _| {
+            term.set_action_handler(Rc::new(move |action, window, cx| {
+                let weak = weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = weak
+                        .update(cx, |this, cx| this.handle_terminal_action(action, window, cx));
+                });
+            }));
+            // 进程退出后的自动关闭：原版 finished → onTermClosed → closeSplit。
+            term.set_exit_handler(Rc::new(move |pane_id, exit_code, cx| {
+                let _ = exit_weak.update(cx, |this, cx| {
+                    this.handle_child_exit(pane_id, exit_code, cx)
+                });
+            }));
+        });
     }
 
     fn active_terminal(&self) -> Option<Entity<Terminal>> {
@@ -551,19 +643,7 @@ impl MainWindow {
         // 右键菜单上下文句柄：分屏树变化时由窗口侧直接写入共享单元。
         self.menu_contexts
             .insert(pane_id, terminal.read(cx).menu_context_handle());
-        let weak: WeakEntity<Self> = cx.weak_entity();
-        let exit_weak = weak.clone();
-        terminal.update(cx, |term, _| {
-            term.set_action_handler(Rc::new(move |action, window, cx| {
-                let _ = weak.update(cx, |this, cx| this.handle_terminal_action(action, window, cx));
-            }));
-            // 进程退出后的自动关闭：原版 finished → onTermClosed → closeSplit。
-            term.set_exit_handler(Rc::new(move |pane_id, exit_code, cx| {
-                let _ = exit_weak.update(cx, |this, cx| {
-                    this.handle_child_exit(pane_id, exit_code, cx)
-                });
-            }));
-        });
+        self.bind_terminal_handlers(&terminal, cx);
         Terminal::start_reader(&terminal, window, cx);
         terminal
     }
@@ -589,39 +669,192 @@ impl MainWindow {
         self.new_tab_with(LaunchOptions::default(), window, cx);
     }
 
+    /// 分屏（原版 `TermWidgetPage::split` + `slotShortcut*Split`）：
+    /// - 终端总数达到 `MAXWIDGETCOUNT` 时静默忽略（原版 `isCountEnable`）；
+    /// - 第 1 层两种方向都可分；第 2 层只能分与父分割器垂直的方向
+    ///   （原版 `getTermLayer` + 父 splitter 方向限制），保证最多 2×2；
+    /// - 新终端继承当前工作目录，创建后成为当前工作区并获得焦点；
+    /// - 分屏线 1px，颜色取 DTK Highlight（原版 `setSplitStyle`）。
     fn split_active(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             self.new_tab(window, cx);
             return;
         }
-        let terminal = self.create_terminal(LaunchOptions::default(), window, cx);
-        let pane_id = terminal.read(cx).pane_id;
+        let total: usize = self.tabs.iter().map(|tab| tab.root.pane_count()).sum();
+        if total >= MAX_TERMINAL_COUNT {
+            return;
+        }
+        let tab = &self.tabs[self.active_tab];
+        let active = tab.active_terminal();
+        let pane_id = active.read(cx).pane_id;
+        let allowed = split_allowed(tab.root.pane_layout(pane_id), vertical);
+        if !allowed {
+            return;
+        }
+        let workdir = active.read(cx).working_directory();
+        let launch = LaunchOptions {
+            workdir: Some(workdir),
+            ..LaunchOptions::default()
+        };
+        let terminal = self.create_terminal(launch, window, cx);
+        let new_pane = terminal.read(cx).pane_id;
         let tab = &mut self.tabs[self.active_tab];
-        tab.root.split_active(vertical, SplitNode::pane(pane_id, terminal));
+        tab.root
+            .split_active(vertical, SplitNode::pane(new_pane, terminal.clone()));
         self.sync_tab_state(cx);
+        self.refresh_titles(cx);
+        cx.focus_view(&terminal, window);
         cx.notify();
     }
 
-    fn close_active_pane(&mut self, cx: &mut Context<Self>) {
+    /// “关闭工作区”（原版 `closeSplit`）：页内还有分屏时只关当前分屏
+    /// （有前台进程先确认）；只剩一个终端时等价于关闭标签页（由标签页的
+    /// 关闭流程统一确认运行进程数）。
+    fn request_close_pane(&mut self, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             return;
         }
-        let pane_id = self.tabs[self.active_tab].active_terminal().read(cx).pane_id;
-        if self.tabs[self.active_tab].root.children.is_empty() {
-            let terminal = self.tabs[self.active_tab].active_terminal();
-            terminal.update(cx, |term, _| term.kill());
-            self.tabs.remove(self.active_tab);
-            if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
-                self.active_tab = self.tabs.len() - 1;
-            }
-        } else {
-            let terminal = self.tabs[self.active_tab].active_terminal();
-            terminal.update(cx, |term, _| term.kill());
-            self.tabs[self.active_tab].root.remove_pane(pane_id);
+        let tab_index = self.active_tab;
+        let tab = &self.tabs[tab_index];
+        let pane_id = tab.active_terminal().read(cx).pane_id;
+        if tab.root.is_pane() {
+            self.request_close_tab(tab_index, cx);
+            return;
         }
+        let running = tab.active_terminal().read(cx).has_running_process();
+        if running {
+            self.dialog = Some(DialogKind::ConfirmClose {
+                kind: CloseKind::Pane,
+                count: 1,
+                tab: tab_index,
+                pane: Some(pane_id),
+            });
+            cx.notify();
+            return;
+        }
+        self.close_pane(tab_index, pane_id, cx);
+    }
+
+    /// 关闭页内一个分屏：终止终端并收缩分屏树；焦点交给兄弟子树的第一个
+    /// 终端（由 `SplitNode::remove_pane` 重置活动路径）。
+    fn close_pane(&mut self, tab_index: usize, pane_id: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(tab_index) else {
+            return;
+        };
+        let Some(terminal) = tab.root.terminal_for(pane_id).cloned() else {
+            return;
+        };
+        terminal.update(cx, |term, _| term.kill());
+        self.tabs[tab_index].root.remove_pane(pane_id);
         self.sync_tab_state(cx);
+        self.refresh_titles(cx);
+        self.focus_active_terminal_deferred(cx);
         cx.notify();
-        self.close_window_if_empty(cx);
+    }
+
+    /// “关闭其他工作区”（原版 `closeOtherTerminal`）：先按其他分屏里
+    /// 前台进程数提示一次，确认后全部关闭并回到当前分屏。
+    fn request_close_other_panes(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let tab_index = self.active_tab;
+        let tab = &self.tabs[tab_index];
+        let keep = tab.active_terminal().read(cx).pane_id;
+        let mut terminals = Vec::new();
+        tab.root.collect_terminals(&mut terminals);
+        let running = terminals
+            .iter()
+            .filter(|terminal| {
+                let term = terminal.read(cx);
+                term.pane_id != keep && term.has_running_process()
+            })
+            .count();
+        if running > 0 {
+            self.dialog = Some(DialogKind::ConfirmClose {
+                kind: CloseKind::OtherPanes,
+                count: running,
+                tab: tab_index,
+                pane: Some(keep),
+            });
+            cx.notify();
+            return;
+        }
+        self.close_other_panes(tab_index, keep, cx);
+    }
+
+    fn close_other_panes(&mut self, tab_index: usize, keep: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
+            return;
+        };
+        if !tab.root.contains_pane(keep) {
+            return;
+        }
+        tab.root.focus_pane(keep);
+        let mut terminals = Vec::new();
+        tab.root.collect_terminals(&mut terminals);
+        for terminal in terminals {
+            if terminal.read(cx).pane_id != keep {
+                terminal.update(cx, |term, _| term.kill());
+            }
+        }
+        tab.root.keep_only_active();
+        self.sync_tab_state(cx);
+        self.refresh_titles(cx);
+        self.focus_active_terminal_deferred(cx);
+        cx.notify();
+    }
+
+    /// 四方向焦点导航（原版 `focusNavigation`）：按窗口坐标几何判断。
+    fn focus_pane_direction(
+        &mut self,
+        direction: FocusDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let current = tab.active_terminal().read(cx).pane_id;
+        let mut panes = Vec::new();
+        tab.root.collect_pane_ids(&mut panes);
+        let mut rects = Vec::with_capacity(panes.len());
+        for id in panes {
+            if let Some(terminal) = tab.root.terminal_for(id) {
+                rects.push((id, terminal.read(cx).window_bounds()));
+            }
+        }
+        let Some(target) = navigation_target(&rects, current, direction) else {
+            return;
+        };
+        if target == current {
+            return;
+        }
+        self.tabs[self.active_tab].root.focus_pane(target);
+        self.sync_tab_state(cx);
+        self.refresh_titles(cx);
+        self.focus_active_terminal(window, cx);
+        cx.notify();
+    }
+
+    fn focus_active_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = self.active_terminal() {
+            cx.focus_view(&terminal, window);
+        }
+    }
+
+    /// 退出回调等拿不到 `Window` 的路径：帧末再交还键盘焦点。
+    fn focus_active_terminal_deferred(&self, cx: &mut Context<Self>) {
+        let Some(terminal) = self.active_terminal() else {
+            return;
+        };
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, move |_, window, cx| {
+                let focus = terminal.focus_handle(cx);
+                window.focus(&focus, cx);
+            });
+        });
     }
 
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -713,6 +946,7 @@ impl MainWindow {
                 kind: CloseKind::Tab,
                 count,
                 tab: index,
+                pane: None,
             });
             cx.notify();
         } else {
@@ -738,6 +972,7 @@ impl MainWindow {
                 kind: CloseKind::OtherTabs,
                 count,
                 tab: index,
+                pane: None,
             });
             cx.notify();
         } else {
@@ -857,6 +1092,9 @@ impl MainWindow {
             ExitDisposition::RemovePane => {
                 self.tabs[tab_index].root.remove_pane(pane_id);
                 self.sync_tab_state(cx);
+                self.refresh_titles(cx);
+                // 原版 closeSplit 最后 `nextTerm->setFocus()`。
+                self.focus_active_terminal_deferred(cx);
                 cx.notify();
             }
             ExitDisposition::CloseTab => {
@@ -867,6 +1105,7 @@ impl MainWindow {
                     self.active_tab = self.tabs.len().saturating_sub(1);
                 }
                 self.sync_tab_state(cx);
+                self.focus_active_terminal_deferred(cx);
                 cx.notify();
             }
             ExitDisposition::CloseWindow => {
@@ -1098,49 +1337,26 @@ impl MainWindow {
         match action {
             TerminalAction::NewTab => self.new_tab(window, cx),
             TerminalAction::NewTerminal { vertical } => self.split_active(vertical, window, cx),
-            TerminalAction::ClosePane => self.close_active_pane(cx),
-            TerminalAction::CloseOtherPanes => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    // Kill all terminals except the active one before pruning the tree.
-                    let active_id = tab.active_terminal().read(cx).pane_id;
-                    let mut terminals = Vec::new();
-                    tab.root.collect_terminals(&mut terminals);
-                    for term in terminals {
-                        if term.read(cx).pane_id != active_id {
-                            term.update(cx, |term, _| term.kill());
-                        }
-                    }
-                    tab.root.keep_only_active();
-                }
-                cx.notify();
-            }
+            TerminalAction::ClosePane => self.request_close_pane(cx),
+            TerminalAction::CloseOtherPanes => self.request_close_other_panes(cx),
             TerminalAction::FocusPane(pane_id) => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.root.focus_pane(pane_id);
                 }
                 // 当前工作区切换后标签标题跟随；菜单上下文重算。
+                self.refresh_titles(cx);
                 self.sync_tab_state(cx);
                 cx.notify();
             }
-            TerminalAction::FocusPaneRelative(delta) => {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    let count = tab.root.pane_count();
-                    if count > 1 {
-                        // Flatten panes in tree order and move by one.
-                        let mut panes = Vec::new();
-                        tab.root.collect_pane_ids(&mut panes);
-                        if let Some(pos) = panes.iter().position(|id| *id == tab.active_terminal().read(cx).pane_id) {
-                            let next = (pos as i32 + delta).rem_euclid(count as i32) as usize;
-                            tab.root.focus_pane(panes[next]);
-                        }
-                    }
-                }
-                cx.notify();
+            TerminalAction::FocusPaneDirection(direction) => {
+                self.focus_pane_direction(direction, window, cx)
             }
             TerminalAction::NextTab => {
                 if !self.tabs.is_empty() {
                     self.active_tab = (self.active_tab + 1) % self.tabs.len();
                     self.sync_tab_state(cx);
+                    // 原版切换标签后 `focusCurrentPage` 把焦点交给当前工作区。
+                    self.focus_active_terminal(window, cx);
                     cx.notify();
                 }
             }
@@ -1148,13 +1364,15 @@ impl MainWindow {
                 if !self.tabs.is_empty() {
                     self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
                     self.sync_tab_state(cx);
+                    self.focus_active_terminal(window, cx);
                     cx.notify();
                 }
             }
             TerminalAction::SwitchTab(index) => {
-                if index < self.tabs.len() {
+                if index < self.tabs.len() && index != self.active_tab {
                     self.active_tab = index;
                     self.sync_tab_state(cx);
+                    self.focus_active_terminal(window, cx);
                     cx.notify();
                 }
             }
@@ -1454,7 +1672,7 @@ impl MainWindow {
 
     fn render_pane_node(
         &self,
-        node: &SplitNode,
+        node: &SplitNode<Entity<Terminal>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1470,7 +1688,9 @@ impl MainWindow {
             }
             return wrapper.child(node.terminal.clone()).into_any_element();
         }
-        let mut container = div().flex_1().min_w(px(0.)).min_h(px(0.)).gap(px(1.));
+        // `.flex()` 不能少：display 默认是 Block，子窗格会按块级流排成
+        // 全宽、零高并叠在同一原点（分屏后整页空白的根因）。
+        let mut container = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).gap(px(1.));
         if node.vertical {
             container = container.flex_row();
         } else {
@@ -1479,7 +1699,11 @@ impl MainWindow {
         for child in &node.children {
             container = container.child(self.render_pane_node(child, window, cx));
         }
-        container.bg(cx.dtk_palette().frame_border().to_hsla()).into_any_element()
+        // 分屏线：1px，颜色取 DTK Highlight（原版 `setSplitStyle` 把
+        // QSplitterHandle 的 Window 角色设为 Highlight，bug#57044）。
+        container
+            .bg(cx.dtk_palette().highlight().to_hsla())
+            .into_any_element()
     }
 
     fn render_settings_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1818,9 +2042,12 @@ impl MainWindow {
                     .mt(px(10.))
                     .child(
                         PushButton::new("rename-cancel", "取消").on_click(cx.listener(
-                            |this, _, _, cx| {
+                            |this, _, window, cx| {
                                 this.dialog = None;
                                 this.popup_menu = None;
+                                // 对话框关闭后焦点还给当前工作区（QDialog
+                                // 关闭时把焦点交回父窗口）。
+                                this.focus_active_terminal(window, cx);
                                 cx.notify();
                             },
                         )),
@@ -1838,9 +2065,9 @@ impl MainWindow {
                                 }
                                 this.dialog = None;
                                 this.popup_menu = None;
+                                this.focus_active_terminal(window, cx);
                                 cx.notify();
                             });
-                            let _ = window;
                         },
                     )),
             );
@@ -2033,10 +2260,16 @@ impl MainWindow {
                     .into_any_element()
             }
             Some(DialogKind::RenameTab(index)) => self.render_rename_dialog(*index, cx),
-            Some(DialogKind::ConfirmClose { kind, count, tab }) => {
+            Some(DialogKind::ConfirmClose {
+                kind,
+                count,
+                tab,
+                pane,
+            }) => {
                 let kind = *kind;
                 let count = *count;
                 let tab = *tab;
+                let pane = *pane;
                 let (title, message) = close_confirm_text(kind, count);
                 let confirm_weak = cx.weak_entity();
                 let dialog = Dialog::new("confirm-close-dialog")
@@ -2057,6 +2290,16 @@ impl MainWindow {
                                 match kind {
                                     CloseKind::Tab => this.close_tab(tab, cx),
                                     CloseKind::OtherTabs => this.close_other_tabs(tab, cx),
+                                    CloseKind::Pane => {
+                                        if let Some(pane) = pane {
+                                            this.close_pane(tab, pane, cx);
+                                        }
+                                    }
+                                    CloseKind::OtherPanes => {
+                                        if let Some(pane) = pane {
+                                            this.close_other_panes(tab, pane, cx);
+                                        }
+                                    }
                                 }
                             });
                         },
@@ -2128,6 +2371,49 @@ fn dialog_field(state: &Entity<InputState>, width: f32, cx: &App) -> impl IntoEl
         .child(line_edit(&state, cx).w(px(width)))
 }
 
+/// 原版分屏层级限制（`slotShortcut*Split` 的 layer/parent splitter 判断）：
+/// 第 1 层两种方向都能分；第 2 层只能分与父分割器垂直的方向（保证 2×2）；
+/// 第 3 层起不能再分。
+fn split_allowed(layout: Option<(usize, Option<bool>)>, vertical: bool) -> bool {
+    match layout {
+        Some((1, _)) => true,
+        Some((2, parent_vertical)) => parent_vertical == Some(!vertical),
+        _ => false,
+    }
+}
+
+/// 原版 `TermWidgetPage::focusNavigation` 的几何导航：从当前窗格相应边缘
+/// 向外 1px 取探测点（`GetComparePoint`），返回树序中第一个矩形包含该点的
+/// 其他窗格（`GetRect(term).contains(comparPoint)`）。
+fn navigation_target(
+    panes: &[(usize, Bounds<Pixels>)],
+    current: usize,
+    direction: FocusDirection,
+) -> Option<usize> {
+    let (_, rect) = panes.iter().find(|(id, _)| *id == current)?;
+    let left = rect.origin.x.as_f32();
+    let top = rect.origin.y.as_f32();
+    let right = left + rect.size.width.as_f32();
+    let bottom = top + rect.size.height.as_f32();
+    let (x, y) = match direction {
+        FocusDirection::Left => (left - 1.0, top + 1.0),
+        FocusDirection::Right => (right + 1.0, top + 1.0),
+        FocusDirection::Up => (left + 1.0, top - 1.0),
+        FocusDirection::Down => (left + 1.0, bottom + 1.0),
+    };
+    panes.iter().find_map(|(id, rect)| {
+        if *id == current {
+            return None;
+        }
+        let l = rect.origin.x.as_f32();
+        let t = rect.origin.y.as_f32();
+        let r = l + rect.size.width.as_f32();
+        let b = t + rect.size.height.as_f32();
+        // Qt `QRect::contains(QPoint)` 含边界（右侧/下侧边缘也算在矩形内）。
+        (x >= l && x <= r && y >= t && y <= b).then_some(*id)
+    })
+}
+
 fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>) {
     this.alert_text = message.to_string();
     this.dialog = Some(DialogKind::Alert(message.to_string()));
@@ -2138,7 +2424,7 @@ fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>
 /// 只在第 2 层有意义（原版 `getTermLayer()` 只看页面级分割器方向）。
 /// 用共享句柄写入，不借用终端实体。
 fn sync_node_menu_context(
-    node: &SplitNode,
+    node: &SplitNode<Entity<Terminal>>,
     layer: usize,
     parent_vertical: Option<bool>,
     pane_count: usize,
@@ -2510,5 +2796,126 @@ impl Render for MainWindow {
             }
         }))
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::size;
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: Point::new(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
+    }
+
+    #[test]
+    fn navigation_uses_edge_probe_point() {
+        // 左右并排：右缘外 1px 落在右窗格左边界内（Qt contains 含左边界）。
+        let row = [
+            (1usize, rect(0., 0., 100., 80.)),
+            (2usize, rect(101., 0., 100., 80.)),
+        ];
+        assert_eq!(navigation_target(&row, 1, FocusDirection::Right), Some(2));
+        assert_eq!(navigation_target(&row, 2, FocusDirection::Left), Some(1));
+        assert_eq!(navigation_target(&row, 1, FocusDirection::Left), None);
+        assert_eq!(navigation_target(&row, 1, FocusDirection::Up), None);
+        assert_eq!(navigation_target(&row, 1, FocusDirection::Down), None);
+
+        // 上下叠放：下缘外 1px 落在下窗格上边界内。
+        let column = [
+            (1usize, rect(0., 0., 100., 80.)),
+            (2usize, rect(0., 81., 100., 80.)),
+        ];
+        assert_eq!(navigation_target(&column, 1, FocusDirection::Down), Some(2));
+        assert_eq!(navigation_target(&column, 2, FocusDirection::Up), Some(1));
+    }
+
+    #[test]
+    fn navigation_picks_geometric_neighbour_in_2x2() {
+        // 2×2 网格（树序：左上、右上、左下、右下）。
+        let panes = [
+            (1usize, rect(0., 0., 100., 80.)),
+            (2usize, rect(101., 0., 100., 80.)),
+            (3usize, rect(0., 81., 100., 80.)),
+            (4usize, rect(101., 81., 100., 80.)),
+        ];
+        assert_eq!(navigation_target(&panes, 4, FocusDirection::Up), Some(2));
+        assert_eq!(navigation_target(&panes, 4, FocusDirection::Left), Some(3));
+        assert_eq!(navigation_target(&panes, 1, FocusDirection::Down), Some(3));
+        assert_eq!(navigation_target(&panes, 1, FocusDirection::Right), Some(2));
+        // 右缘外没有窗格时为 None（不环绕）。
+        assert_eq!(navigation_target(&panes, 2, FocusDirection::Right), None);
+        assert_eq!(navigation_target(&panes, 3, FocusDirection::Down), None);
+    }
+
+    #[test]
+    fn split_rule_matches_original_layers() {
+        // 未分屏：两个方向都可以分。
+        assert!(split_allowed(Some((1, None)), true));
+        assert!(split_allowed(Some((1, None)), false));
+        // 第 2 层：只能分与父分割器垂直的方向。
+        assert!(split_allowed(Some((2, Some(true))), false));
+        assert!(!split_allowed(Some((2, Some(true))), true));
+        assert!(split_allowed(Some((2, Some(false))), true));
+        assert!(!split_allowed(Some((2, Some(false))), false));
+        // 第 3 层起不能再分。
+        assert!(!split_allowed(Some((3, Some(true))), true));
+        assert!(!split_allowed(None, true));
+    }
+
+    #[test]
+    fn split_makes_new_pane_current() {
+        let mut root = SplitNode::pane(1, 1usize);
+        assert!(root.split_active(true, SplitNode::pane(2, 2usize)));
+        assert!(!root.is_pane());
+        assert!(root.vertical);
+        assert_eq!(root.active, 1);
+        assert_eq!(root.active_terminal(), 2);
+        assert_eq!(root.pane_count(), 2);
+        // 活动窗格再分屏时，路径上的 active 指向包含新窗格的孩子。
+        assert!(root.split_active(false, SplitNode::pane(3, 3usize)));
+        assert_eq!(root.active, 1);
+        assert_eq!(root.active_terminal(), 3);
+        assert_eq!(root.pane_count(), 3);
+        assert_eq!(root.pane_layout(3), Some((3, Some(false))));
+        assert_eq!(root.pane_layout(1), Some((2, Some(true))));
+    }
+
+    #[test]
+    fn remove_pane_collapses_and_selects_first_sibling() {
+        let mut root = SplitNode::pane(1, 1usize);
+        root.split_active(true, SplitNode::pane(2, 2usize));
+        root.split_active(false, SplitNode::pane(3, 3usize));
+        // 焦点切回第 1 个窗格，再重建 2×2：左列 1/4，右列 2/3。
+        assert!(root.focus_pane(1));
+        root.split_active(false, SplitNode::pane(4, 4usize));
+        assert_eq!(root.pane_count(), 4);
+        // 活动是 2（右下）；移除左侧子树里的非活动窗格 1。
+        assert!(root.focus_pane(2));
+        assert!(root.remove_pane(1));
+        assert_eq!(root.pane_count(), 3);
+        assert!(!root.contains_pane(1));
+        // 左列容器收缩为窗格 4，活动路径仍在右侧子树（窗格 2）。
+        assert_eq!(root.active_terminal(), 2);
+        let mut left = Vec::new();
+        root.children[0].collect_pane_ids(&mut left);
+        assert_eq!(left, vec![4]);
+    }
+
+    #[test]
+    fn remove_active_pane_focuses_sibling_first_leaf() {
+        let mut root = SplitNode::pane(1, 1usize);
+        root.split_active(false, SplitNode::pane(2, 2usize));
+        root.split_active(false, SplitNode::pane(3, 3usize));
+        // 右侧子树 [2,3] 的活动是 3；移除 3 后内层容器收缩为窗格 2，
+        // 外层容器仍有 2 个终端，页内分屏结构保留（原版 replaceWidget）。
+        assert_eq!(root.active_terminal(), 3);
+        assert!(root.remove_pane(3));
+        assert_eq!(root.active_terminal(), 2);
+        assert_eq!(root.pane_count(), 2);
+        assert!(!root.is_pane());
     }
 }

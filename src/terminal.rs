@@ -41,6 +41,15 @@ use crate::keys::{self, Modifiers as KeyModifiers};
 use crate::theme::{self, ColorScheme};
 use crate::titles::{self, TitleArgs};
 
+/// 分屏工作区的四方向焦点导航（原版 `TermWidgetPage::focusNavigation`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// Commands the terminal asks its containing window to perform.
 #[derive(Clone, Debug)]
 pub enum TerminalAction {
@@ -51,7 +60,7 @@ pub enum TerminalAction {
     /// 由 M4 的分屏点击/焦点路径构造。
     #[allow(dead_code)]
     FocusPane(usize),
-    FocusPaneRelative(i32),
+    FocusPaneDirection(FocusDirection),
     NextTab,
     PreviousTab,
     SwitchTab(usize),
@@ -1336,6 +1345,12 @@ impl Terminal {
         self.context_menu.is_some()
     }
 
+    /// 窗格在窗口坐标系里的矩形（canvas 每帧 prepaint 时写入）。分屏的
+    /// 四方向焦点导航按原版 `TermWidgetPage::GetRect` 用它做几何判断。
+    pub fn window_bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         // 原版 setTermFontSize 只由字号设置项触发；改字体族时
         // setTermFont 保留当前（可能被 Ctrl+滚轮缩放过的）字号。
@@ -1786,16 +1801,40 @@ impl Terminal {
                 return;
             }
         }
-        if self.matches("tab/select_upper_workspace", keystroke)
-            || self.matches("tab/select_left_workspace", keystroke)
-        {
-            self.action(TerminalAction::FocusPaneRelative(-1), window, cx);
+        if self.matches("tab/select_upper_workspace", keystroke) {
+            self.action(
+                TerminalAction::FocusPaneDirection(FocusDirection::Up),
+                window,
+                cx,
+            );
             return;
         }
-        if self.matches("tab/select_lower_workspace", keystroke)
-            || self.matches("tab/select_right_workspace", keystroke)
-        {
-            self.action(TerminalAction::FocusPaneRelative(1), window, cx);
+        if self.matches("tab/select_lower_workspace", keystroke) {
+            self.action(
+                TerminalAction::FocusPaneDirection(FocusDirection::Down),
+                window,
+                cx,
+            );
+            return;
+        }
+        if self.matches("tab/select_left_workspace", keystroke) {
+            self.action(
+                TerminalAction::FocusPaneDirection(FocusDirection::Left),
+                window,
+                cx,
+            );
+            return;
+        }
+        if self.matches("tab/select_right_workspace", keystroke) {
+            self.action(
+                TerminalAction::FocusPaneDirection(FocusDirection::Right),
+                window,
+                cx,
+            );
+            return;
+        }
+        if self.matches("tab/close_workspace", keystroke) {
+            self.action(TerminalAction::ClosePane, window, cx);
             return;
         }
         if self.matches("tab/close_other_workspaces", keystroke) {

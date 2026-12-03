@@ -32,9 +32,9 @@
 | 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | `src/app.rs` `detach_tab` + dtk-gpui `DragEnd::Detach` | ✅ | T16：拖出边界 10px 判定，窗口原点=释放点（`window_options_at`），原窗口无标签时关闭且不持久化被拖走窗口几何；会话随终端实体迁移。已知差异：**不支持从别的窗口拖入合并**（原版 `insertFromMimeData`，组件 P2）。 |
 | 2.4 | 标签右键菜单 | `tabbar.cpp` | `src/app.rs` `render_popup_menu` | ✅ | T16：关闭标签页/关闭其他标签页/重命名标题，文案与禁用条件同原版（单标签时“关闭其他”禁用）。 |
 | 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | `src/app.rs` `render_rename_dialog` + `src/titles.rs` | ✅ | T16：普通/远程标题格式两行 + 插入占位符菜单（7/5 项，文案同原版 zh_CN），确定后写每终端自定义格式并即时刷新；`%w` 改为 shell 标题语义（修 T10 遗留）。 |
-| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | 🟡 | 分屏与关闭已有；方向键焦点需对齐。T14 验收发现：右键/快捷键创建分屏后窗格白屏（无 panic，新终端进程已启动），疑为分屏布局尺寸问题，留 M4 |
-| 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | 🟡 | |
-| 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4 |
+| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | ✅ | T17：修复分屏后整页白屏（分屏容器 `div().flex_1()` 漏 `.flex()`，display Block 导致子窗格全宽零高）；横/纵向语义与菜单一致（横向=上下、纵向=左右）；第 2 层只允许分与父分割器垂直的方向、第 3 层起禁止，终端总数按 `MAXWIDGETCOUNT` 置灰/忽略；新分屏继承当前 cwd、成为当前工作区并获得焦点；`termwidgetpage.cpp` `focusNavigation/GetComparePoint` 的四方向几何探测（边缘外 1px、首命中、含边界、不环绕）；Tab 切换后焦点交还当前工作区；标签标题跟随活动窗格；分屏线 1px 取 DTK Highlight。Xvfb 实测（左右/上下、2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随）。已知差异：分屏线不能拖动调比例（QSplitter handle 拖拽未实现，M8 收口） |
+| 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | ✅ | T17：`TermWidgetPage::closeSplit` 语义——页内多分屏只关当前（有前台进程先按原版文案确认，count=1）；最后一个终端等价关标签页（走标签页运行进程确认）；“关闭其他工作区”按其他分屏运行进程数只提示一次，确认后全部关闭并回到当前分屏；关闭后焦点交给兄弟子树第一个终端（`replaceWidget` + `findChild` 规则），自动退出（shell `exit`）同样收缩分屏并转移焦点。Xvfb 实测取消/确认、最后窗格关标签并退出、`sleep` 进程被杀、菜单入口。 |
+| 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4/T18 |
 
 ## 三、终端核心（TermWidget）
 
