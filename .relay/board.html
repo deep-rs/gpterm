@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>relay 看板</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f5f9; --side: #ffffff; --card: #ffffff; --ink: #0f172a; --dim: #64748b;
+    --line: #e2e8f0; --accent: #2563eb; --ok: #16a34a; --bad: #dc2626;
+    --warn: #d97706; --chip: #eef2f7; --hover: #f1f5fb;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0b111e; --side: #0e1526; --card: #131c30; --ink: #e3e9f3; --dim: #8090a8;
+    --line: #1f2b44; --accent: #4d80f4; --ok: #34d399; --bad: #f87171;
+    --warn: #fbbf24; --chip: #1a2540; --hover: #17213a;
+  }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.6 system-ui, -apple-system, "Noto Sans CJK SC", sans-serif;
+         margin: 0; background: var(--bg); color: var(--ink); }
+  /* 侧栏与主区是 #app 的子节点：flex 容器是 #app（shell() 注入），不是 body */
+  #app { display: flex; min-height: 100vh; width: 100%; }
+  #side { width: 218px; flex: 0 0 218px; background: var(--side); border-right: 1px solid var(--line);
+          display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+  .brand { padding: 12px 12px 10px 16px; font-weight: 700; font-size: 15px;
+           display: flex; align-items: center; gap: 8px; }
+  .brand .logo { width: 22px; height: 22px; border-radius: 6px; background: var(--accent);
+                 color: #fff; font-size: 13px; display: grid; place-items: center; }
+  .brand .tt { margin-right: auto; }
+  .icons { display: flex; align-items: center; gap: 2px; }
+  .tbtn { width: 26px; height: 26px; border: 0; border-radius: 6px; background: none;
+          color: var(--dim); cursor: pointer; font-size: 14px; display: grid;
+          place-items: center; padding: 0; }
+  .tbtn:hover { background: var(--hover); }
+  .tbtn.active { background: color-mix(in srgb, var(--accent) 16%, transparent);
+                 color: var(--accent); }
+  .more { position: relative; }
+  .menu { position: absolute; top: 30px; right: 0; min-width: 148px; background: var(--card);
+          border: 1px solid var(--line); border-radius: 8px; padding: 4px; z-index: 30;
+          box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+  .mi { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px;
+        cursor: pointer; font-size: 13px; color: var(--ink); white-space: nowrap; }
+  .mi:hover { background: var(--hover); }
+  .mi.danger { color: var(--bad); }
+  .mi.danger:hover { background: color-mix(in srgb, var(--bad) 10%, transparent); }
+  .nav { flex: 1; overflow-y: auto; padding: 4px 10px 10px; }
+  .nav .label { color: var(--dim); font-size: 11px; letter-spacing: .06em;
+                padding: 10px 8px 4px; }
+  .nitem { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px;
+           cursor: pointer; color: var(--ink); font-size: 13.5px; margin: 1px 0; }
+  .nitem:hover { background: var(--hover); }
+  .nitem.active { background: color-mix(in srgb, var(--accent) 14%, transparent);
+                  color: var(--accent); font-weight: 600; }
+  .nitem .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px;
+                background: var(--dim); }
+  .nitem .dot.active { background: var(--ok); } .nitem .dot.alert { background: var(--bad);
+                animation: pulse 1.2s infinite; }
+  .nitem .mini { margin-left: auto; font-size: 11px; color: var(--dim);
+                 font-variant-numeric: tabular-nums; }
+  #main { flex: 1; min-width: 0; padding: 20px 26px 40px; }
+  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 16px; }
+  h1 { font-size: 21px; margin: 0; }
+  .badge { display: inline-block; padding: 1px 10px; border-radius: 999px;
+           background: var(--chip); color: var(--dim); font-size: 12px; }
+  .badge.ok { color: var(--ok); } .badge.bad { color: var(--bad); }
+  .stats { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+           font-size: 12.5px; color: var(--dim); }
+  .stat { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .sep { width: 1px; height: 14px; background: var(--line); }
+  .stat b { font-weight: 600; }
+  .g-ok { color: var(--ok); } .g-pend { color: var(--warn); } .g-no { opacity: .5; }
+  .flag { color: var(--accent); }
+  .hb { font-variant-numeric: tabular-nums; }
+  .hb.live::before { content: "●"; color: var(--ok); margin-right: 4px; }
+  .hb.stale::before { content: "●"; color: var(--bad); margin-right: 4px; }
+  .hb.none::before { content: "○"; color: var(--dim); margin-right: 4px; }
+  .stepper { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 4px; align-items: center; }
+  .step { padding: 3px 12px; border-radius: 999px; background: var(--chip);
+          color: var(--dim); font-size: 12.5px; }
+  .step.past { color: var(--ok); }
+  .step.now { background: var(--accent); color: #fff; font-weight: 600;
+              box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+  .prog { display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; }
+  .pct { font: 700 30px/1 ui-monospace, monospace; }
+  .bar { flex: 1; height: 10px; background: var(--chip); border-radius: 999px; overflow: hidden; }
+  .bar > span { display: block; height: 100%;
+                background: linear-gradient(90deg, var(--accent), var(--ok)); }
+  .bar.thin { height: 6px; flex: 0 1 220px; }
+  .alert { border: 1px solid var(--bad); background: color-mix(in srgb, var(--bad) 8%, transparent);
+           border-radius: 8px; padding: 10px 14px; margin: 12px 0; white-space: pre-wrap; }
+  .kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 12px; margin-top: 14px; }
+  .col { background: color-mix(in srgb, var(--card) 55%, transparent);
+         border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+  .col h3 { font-size: 12.5px; margin: 0 0 8px; color: var(--dim); letter-spacing: .04em;
+            display: flex; justify-content: space-between; }
+  .col .n { font-variant-numeric: tabular-nums; }
+  .tcard { background: var(--card); border: 1px solid var(--line); border-left-width: 4px;
+           border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: pointer; }
+  .tcard:hover { border-color: var(--accent); }
+  .tcard .tid { font: 600 12px ui-monospace, monospace; color: var(--accent); }
+  .tcard .ttl { font-weight: 600; margin: 2px 0 4px; font-size: 13px; }
+  .tcard .meta { color: var(--dim); font-size: 11.5px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .st { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 11.5px;
+        background: var(--chip); color: var(--dim); }
+  .st-doing { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+  .st-doing::before { content: "● "; animation: pulse 1.2s infinite; }
+  .st-done { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+  .st-failed, .st-blocked { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 16px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+           padding: 12px 14px; }
+  .panel h2 { font-size: 13px; margin: 0 0 8px; color: var(--dim); letter-spacing: .04em; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left;
+           white-space: nowrap; }
+  .ex { font-weight: 600; } .ex.ok { color: var(--ok); } .ex.bad { color: var(--bad); }
+  li { margin: 2px 0; } code { font-family: ui-monospace, monospace; font-size: 12px; }
+  .foot { color: var(--dim); font-size: 12px; margin-top: 18px; }
+  .pcards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+            gap: 12px; margin-top: 14px; }
+  .pcard { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+           padding: 14px 16px; cursor: pointer; }
+  .pcard:hover { border-color: var(--accent); }
+  .pcard h3 { margin: 0 0 6px; font-size: 15px; }
+  .unreg { position: absolute; top: 8px; right: 8px; border: none; background: none;
+           color: var(--dim); cursor: pointer; font-size: 13px; padding: 2px 7px;
+           border-radius: 5px; line-height: 1.2; }
+  .unreg:hover { color: #e5534b; background: rgba(229,83,75,.14); }
+  .pcard .row { display: flex; align-items: center; gap: 10px; margin-top: 6px;
+                font-size: 12px; color: var(--dim); }
+  .stopped { border: 1px solid var(--line); background: var(--card); border-radius: 10px;
+             padding: 28px; text-align: center; margin-top: 40px; }
+  .drawer { position: fixed; inset: 0 0 0 auto; width: min(430px, 92vw); background: var(--card);
+            border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.18);
+            padding: 18px 20px; overflow-y: auto; z-index: 20; }
+  .drawer h2 { margin: 0 0 4px; font-size: 16px; }
+  .drawer .kv { display: grid; grid-template-columns: 88px 1fr; gap: 4px 10px;
+                font-size: 12.5px; margin-top: 12px; }
+  .drawer .kv b { color: var(--dim); font-weight: 500; }
+  .drawer code { word-break: break-all; }
+  .drawer .close { float: right; cursor: pointer; color: var(--dim); font-size: 18px;
+                   border: 0; background: none; }
+  .mask { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 10; }
+  @media (max-width: 760px) {
+    #app { flex-direction: column; }
+    #side { width: 100%; flex: none; height: auto; position: static;
+            border-right: 0; border-bottom: 1px solid var(--line); }
+    .nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 10px; }
+    .nav .label { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app">加载中…</div>
+<script id="board-data" type="application/json">{"project": "deepin-terminal", "status": "active", "stage": "execute", "stages": ["clarify", "design", "plan", "execute", "wrap", "done"], "gates": {"proposal": "approved", "plan": "approved"}, "current_milestone": "M1", "has_plan": true, "budget": {"max_rounds": 40, "max_restarts": 3}, "watchdog_restarts": 0, "tasks": [{"id": "T1", "title": "初始化 git 仓库、.gitignore 与源码基线提交", "milestone": "M1", "status": "done", "depends": [], "verify": {"type": "shell", "cmd": "test -d .git && test -f .gitignore && ! git ls-files | grep -Eq \"^(target/|debian/deepin-terminal/)\""}, "deliver": [], "cleanup": "rm -rf .relay/work/T1/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 1, "claimed_by": null, "claimed_at": null, "result": {"exit": 0, "tail": ""}, "created": "2026-12-03T14:43:05+08:00", "updated": "2026-12-03T14:52:21+08:00"}, {"id": "T2", "title": "补齐 README、AGENTS 与功能对照矩阵 docs/parity.md", "milestone": "M1", "status": "done", "depends": [], "verify": {"type": "shell", "cmd": "test -f README.md && test -f AGENTS.md && test -f docs/parity.md && grep -q \"6.5.22\" docs/parity.md"}, "deliver": [], "cleanup": "rm -rf .relay/work/T2/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 1, "claimed_by": null, "claimed_at": null, "result": {"exit": 0, "tail": ""}, "created": "2026-12-03T14:43:05+08:00", "updated": "2026-12-03T14:54:38+08:00"}, {"id": "T3", "title": "统一版本号到 6.6.0（Cargo/debian/About）", "milestone": "M1", "status": "todo", "depends": [], "verify": {"type": "shell", "cmd": "grep -q \"^version = \\\"6.6.0\\\"\" Cargo.toml && head -3 debian/changelog | grep -q \"6.6.0\" && ! grep -rq \"6\\.5\\.22\" Cargo.toml debian/changelog src/app.rs"}, "deliver": [], "cleanup": "rm -rf .relay/work/T3/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:05+08:00", "updated": "2026-12-03T14:43:05+08:00"}, {"id": "T4", "title": "补齐 src/*.rs 的 SPDX 许可头与 2026 版权年份", "milestone": "M1", "status": "todo", "depends": ["T1"], "verify": {"type": "shell", "cmd": "for f in src/*.rs; do head -5 \"$f\" | grep -q \"SPDX-License-Identifier: GPL-3.0-or-later\" || exit 1; done"}, "deliver": [], "cleanup": "rm -rf .relay/work/T4/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:05+08:00", "updated": "2026-12-03T14:43:05+08:00"}, {"id": "T5", "title": "清理编译警告并建立 scripts/check.sh 本地门禁", "milestone": "M1", "status": "todo", "depends": ["T1", "T3"], "verify": {"type": "shell", "cmd": "bash scripts/check.sh"}, "deliver": [], "cleanup": "rm -rf .relay/work/T5/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:05+08:00", "updated": "2026-12-03T14:43:05+08:00"}, {"id": "T6", "title": "建立原版配置 fixtures 与兼容性测试骨架", "milestone": "M2", "status": "todo", "depends": [], "verify": {"type": "shell", "cmd": "test -d tests/fixtures && cargo test --offline --locked config_compat 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["tests/fixtures/"], "cleanup": "rm -rf .relay/work/T6/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:18+08:00", "updated": "2026-12-03T14:43:18+08:00"}, {"id": "T7", "title": "配置解析兼容 DSettings 点号段/斜杠段并保留未知键", "milestone": "M2", "status": "todo", "depends": ["T6"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked config_compat 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/config.rs"], "cleanup": "rm -rf .relay/work/T7/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:18+08:00", "updated": "2026-12-03T14:43:18+08:00"}, {"id": "T8", "title": "server-config.conf INI 分组与自定义命令配置双向兼容", "milestone": "M2", "status": "todo", "depends": ["T7"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked server_config 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/config.rs"], "cleanup": "rm -rf .relay/work/T8/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:18+08:00", "updated": "2026-12-03T14:43:18+08:00"}, {"id": "T9", "title": "customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容", "milestone": "M2", "status": "todo", "depends": ["T7"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked theme_compat 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/theme.rs", "src/config.rs"], "cleanup": "rm -rf .relay/work/T9/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:18+08:00", "updated": "2026-12-03T14:43:18+08:00"}, {"id": "T10", "title": "实现进程退出、自动关闭与 keep-open 语义", "milestone": "M3", "status": "todo", "depends": ["T1"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked exit_policy 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/terminal.rs", "src/app.rs"], "cleanup": "rm -rf .relay/work/T10/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:25+08:00", "updated": "2026-12-03T14:43:25+08:00"}, {"id": "T11", "title": "重写搜索：全历史匹配、上一个/下一个回滚定位与高亮", "milestone": "M3", "status": "todo", "depends": ["T10"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked search 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/terminal.rs"], "cleanup": "rm -rf .relay/work/T11/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:25+08:00", "updated": "2026-12-03T14:43:25+08:00"}, {"id": "T12", "title": "光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报", "milestone": "M3", "status": "todo", "depends": ["T11"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/terminal.rs"], "cleanup": "rm -rf .relay/work/T12/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:25+08:00", "updated": "2026-12-03T14:43:25+08:00"}, {"id": "T13", "title": "不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）", "milestone": "M3", "status": "todo", "depends": ["T12"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/terminal.rs", "../dtk-gpui/widgets/src/"], "cleanup": "rm -rf .relay/work/T13/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:26+08:00", "updated": "2026-12-03T14:43:26+08:00"}, {"id": "T14", "title": "终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）", "milestone": "M3", "status": "todo", "depends": ["T10"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/terminal.rs"], "cleanup": "rm -rf .relay/work/T14/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:26+08:00", "updated": "2026-12-03T14:43:26+08:00"}, {"id": "T15", "title": "字体选择器与字体/字号/行高按原版规则生效", "milestone": "M3", "status": "todo", "depends": ["T12"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "../dtk-gpui/widgets/src/"], "cleanup": "rm -rf .relay/work/T15/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:26+08:00", "updated": "2026-12-03T14:43:26+08:00"}, {"id": "T16", "title": "TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名", "milestone": "M4", "status": "todo", "depends": ["T10"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "../dtk-gpui/widgets/src/"], "cleanup": "rm -rf .relay/work/T16/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:34+08:00", "updated": "2026-12-03T14:43:34+08:00"}, {"id": "T17", "title": "分屏/工作区四方向焦点与关闭语义对齐", "milestone": "M4", "status": "todo", "depends": ["T16"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs"], "cleanup": "rm -rf .relay/work/T17/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:34+08:00", "updated": "2026-12-03T14:43:34+08:00"}, {"id": "T18", "title": "窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）", "milestone": "M4", "status": "todo", "depends": ["T17"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/main.rs", "src/config.rs"], "cleanup": "rm -rf .relay/work/T18/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:34+08:00", "updated": "2026-12-03T14:43:34+08:00"}, {"id": "T19", "title": "DSettingsDialog 等价设置界面：补齐全部设置项与布局", "milestone": "M5", "status": "todo", "depends": ["T2"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "../dtk-gpui/widgets/src/"], "cleanup": "rm -rf .relay/work/T19/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:35+08:00", "updated": "2026-12-03T14:43:35+08:00"}, {"id": "T20", "title": "快捷键管理器：查看/修改/冲突检测/恢复默认", "milestone": "M5", "status": "todo", "depends": ["T19"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked shortcut_manager 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/app.rs", "src/config.rs"], "cleanup": "rm -rf .relay/work/T20/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:35+08:00", "updated": "2026-12-03T14:43:35+08:00"}, {"id": "T21", "title": "主题系统对齐：跟随系统/浅深/10 内置/自定义主题编辑与预览", "milestone": "M5", "status": "todo", "depends": ["T19"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/theme.rs", "src/app.rs"], "cleanup": "rm -rf .relay/work/T21/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:35+08:00", "updated": "2026-12-03T14:43:35+08:00"}, {"id": "T22", "title": "右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）", "milestone": "M6", "status": "todo", "depends": ["T19"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "../dtk-gpui/widgets/src/"], "cleanup": "rm -rf .relay/work/T22/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T23", "title": "远程管理 1:1：分组/搜索/增删改/认证字段/连接命令", "milestone": "M6", "status": "todo", "depends": ["T22"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "src/config.rs"], "cleanup": "rm -rf .relay/work/T23/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T24", "title": "自定义命令 1:1：分组/搜索/增删改/执行目标", "milestone": "M6", "status": "todo", "depends": ["T22"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs", "src/config.rs"], "cleanup": "rm -rf .relay/work/T24/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T25", "title": "DBus 单实例、参数转发与 dsg-terminal-exec:// 协议", "milestone": "M7", "status": "todo", "depends": ["T2"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/main.rs", "debian/"], "cleanup": "rm -rf .relay/work/T25/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T26", "title": "CLI 全选项对齐（-w/--work-directory、-m、-C、-q、--keep-open）", "milestone": "M7", "status": "todo", "depends": ["T25"], "verify": {"type": "shell", "cmd": "cargo test --offline --locked cli_parse 2>&1 | grep -Eq \"test result: ok\\. [1-9][0-9]* passed\""}, "deliver": ["src/cli.rs", "src/main.rs"], "cleanup": "rm -rf .relay/work/T26/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T27", "title": "雷神窗口（Quake mode）对齐", "milestone": "M7", "status": "todo", "depends": ["T25"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/app.rs"], "cleanup": "rm -rf .relay/work/T27/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T28", "title": "编码切换与 sz/rz 上传下载流程", "milestone": "M7", "status": "todo", "depends": ["T14"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/terminal.rs", "src/app.rs"], "cleanup": "rm -rf .relay/work/T28/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T29", "title": "桌面集成：.desktop MimeType、DBus service、图标/配色安装", "milestone": "M7", "status": "todo", "depends": ["T25"], "verify": {"type": "shell", "cmd": "grep -q \"MimeType\" debian/deepin-terminal.desktop"}, "deliver": ["debian/"], "cleanup": "rm -rf .relay/work/T29/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:46+08:00", "updated": "2026-12-03T14:43:46+08:00"}, {"id": "T30", "title": "构建 6.6.0 deb 并完成安装冒烟", "milestone": "M8", "status": "todo", "depends": ["T29"], "verify": {"type": "shell", "cmd": "test -f ../deepin-terminal_6.6.0_amd64.deb"}, "deliver": ["debian/"], "cleanup": "rm -rf .relay/work/T30/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:52+08:00", "updated": "2026-12-03T14:43:52+08:00"}, {"id": "T31", "title": "全量 parity 回归与关键界面截图对照", "milestone": "M8", "status": "todo", "depends": ["T30"], "verify": {"type": "manual", "cmd": null}, "deliver": ["docs/parity.md"], "cleanup": "rm -rf .relay/work/T31/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:53+08:00", "updated": "2026-12-03T14:43:53+08:00"}, {"id": "T32", "title": "中英 i18n 接入，去除硬编码文案", "milestone": "M8", "status": "todo", "depends": ["T31"], "verify": {"type": "manual", "cmd": null}, "deliver": ["src/"], "cleanup": "rm -rf .relay/work/T32/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:53+08:00", "updated": "2026-12-03T14:43:53+08:00"}, {"id": "T33", "title": "收尾：清理警告、更新文档与最终交接", "milestone": "M8", "status": "todo", "depends": ["T32"], "verify": {"type": "shell", "cmd": "bash scripts/check.sh"}, "deliver": ["README.md", ".relay/PLAN.md"], "cleanup": "rm -rf .relay/work/T33/", "audit": {"status": "none", "notes": "", "rounds": 0}, "crash_count": 0, "attempts": 0, "claimed_by": null, "claimed_at": null, "result": null, "created": "2026-12-03T14:43:53+08:00", "updated": "2026-12-03T14:43:53+08:00"}], "done": 2, "total": 33, "percent": 6, "status_counts": {"done": 2, "todo": 31}, "sessions": [{"n": 1, "session_id": "sess_4dd6e03f-9510-40eb-a77b-06eaef883842", "started": "2026-12-03T14:48:03+08:00", "ended": "2026-12-03T14:48:03+08:00", "handoff": ".relay/journal/HANDOFF-001.md", "status": "done"}, {"n": 2, "session_id": "sess_de11347c-886c-45d2-9322-dde05838064f", "started": "2026-12-03T14:50:36+08:00", "ended": null, "handoff": null, "status": "active"}, {"n": 3, "session_id": "sess_64c93842-cd43-48ae-99f0-22db380fea1c", "started": "2026-12-03T14:52:24+08:00", "ended": null, "handoff": null, "status": "active"}], "runs": [], "audits": [], "alert": "", "heartbeat_age": 33, "updated": "2026-12-03 14:57:02"}</script>
+<script>
+"use strict";
+const STAGE_CN = {clarify:"澄清", design:"方案", plan:"计划", execute:"实施", wrap:"收尾", done:"完成"};
+const COLS = [["todo","待办"],["doing","进行中"],["done","已完成"],["failed","失败"],["blocked","阻塞"]];
+const THEME_KEY = "relay-theme";
+const esc = s => String(s == null ? "-" : s).replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ageStr = s => s == null ? "-" : s < 90 ? s + "s" : s < 5400 ? (s/60|0) + "m" : (s/3600|0) + "h";
+const INLINE = JSON.parse(document.getElementById("board-data").textContent);
+let MODE = "standalone";     // standalone | hub
+let VIEW = new URLSearchParams(location.search).get("p") || null;  // null = 总览
+let DATA = INLINE, PROJECTS = [], base = Date.now(), STOPPED = false;
+
+/* ---------- 主题：系统 / 深色 / 浅色 三态，localStorage 记忆 ---------- */
+function applyTheme() {
+  const t = localStorage.getItem(THEME_KEY) || "system";
+  const eff = t === "system"
+    ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : t;
+  document.documentElement.dataset.theme = eff;
+  return t;
+}
+function themeLabel() {
+  return {system: "跟随系统", dark: "深色", light: "浅色"}[
+    localStorage.getItem(THEME_KEY) || "system"];
+}
+applyTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+/* ---------- 数据 ---------- */
+async function probe() {
+  try {
+    const r = await fetch("hub.json", {cache: "no-store"});
+    if (!r.ok) throw 0;
+    MODE = "hub";
+  } catch (e) { MODE = "standalone"; }
+}
+function projectDataUrl(name) {
+  return "board.json" + (MODE === "hub" && name ? "?p=" + encodeURIComponent(name) : "");
+}
+async function fetchJSON(url) {
+  const r = await fetch(url, {cache: "no-store"});
+  return r.ok ? await r.json() : null;
+}
+
+/* ---------- 侧栏壳 ---------- */
+function dotCls(p) {
+  if (p && p.alert) return "dot alert";
+  if (p && p.heartbeat_age != null && p.heartbeat_age <= 2700) return "dot active";
+  return "dot";
+}
+function shell() {
+  document.getElementById("app").innerHTML = `<aside id="side">
+    <div class="brand">
+      <span class="logo">R</span><span class="tt">看板</span>
+      <span class="icons">
+        <button class="tbtn" data-t="system" title="跟随系统" onclick="setTheme('system')">◐</button>
+        <button class="tbtn" data-t="light" title="浅色" onclick="setTheme('light')">☀</button>
+        <button class="tbtn" data-t="dark" title="深色" onclick="setTheme('dark')">☾</button>
+        <span class="more">
+          <button class="tbtn" title="更多" onclick="toggleMore(event)">⋯</button>
+          <div class="menu" id="moreMenu" style="display:none">
+            ${MODE === "hub" ? '<div class="mi danger" onclick="stopHub()">⏹ 停止看板服务</div>' : ""}
+          </div>
+        </span>
+      </span>
+    </div>
+    <div class="nav" id="nav"></div>
+  </aside><main id="main"></main>`;
+  syncThemeIcons();
+  renderNav();
+}
+function setTheme(t) {
+  localStorage.setItem(THEME_KEY, t);
+  applyTheme();
+  syncThemeIcons();
+}
+function syncThemeIcons() {
+  const cur = localStorage.getItem(THEME_KEY) || "system";
+  document.querySelectorAll(".tbtn[data-t]").forEach(b =>
+    b.classList.toggle("active", b.dataset.t === cur));
+}
+function toggleMore(ev) {
+  ev.stopPropagation();
+  const m = document.getElementById("moreMenu");
+  if (m) m.style.display = m.style.display === "none" ? "block" : "none";
+}
+document.addEventListener("click", e => {
+  const m = document.getElementById("moreMenu");
+  if (m && m.style.display === "block" && !e.target.closest(".more")) {
+    m.style.display = "none";
+  }
+});
+function renderNav() {
+  const nav = document.getElementById("nav");
+  if (!nav) return;
+  if (MODE === "hub") {
+    const anyLive = PROJECTS.some(p => p.heartbeat_age != null && p.heartbeat_age <= 2700);
+    nav.innerHTML =
+      `<div class="nitem ${VIEW === null ? "active" : ""}" onclick="gotoView(null)">
+         <span class="${PROJECTS.some(p => p.alert) ? "dot alert" : anyLive ? "dot active" : "dot"}"></span>总览</div>
+       <div class="label">项目</div>` +
+      PROJECTS.map(p =>
+        `<div class="nitem ${VIEW === p.name ? "active" : ""}" onclick="gotoView('${esc(p.name)}')">
+           <span class="${dotCls(p)}"></span>${esc(p.name)}
+           <span class="mini">${esc(p.percent ?? 0)}%</span></div>`).join("");
+  } else {
+    nav.innerHTML =
+      `<div class="nitem active"><span class="${dotCls(DATA)}"></span>${esc(DATA.project || "本项目")}</div>
+       <div class="label">静态快照</div>
+       <div class="nitem" style="color:var(--dim);cursor:default">file:// 直开；<code>board start</code> 开活看板</div>`;
+  }
+}
+function gotoView(name) {
+  VIEW = name;
+  if (MODE === "hub") {
+    history.replaceState(null, "", name ? "?p=" + encodeURIComponent(name) : location.pathname);
+  }
+  loop();
+}
+function renderStopped() {
+  document.getElementById("main").innerHTML = `
+    <div class="stopped"><h1 style="font-size:18px">看板服务已停止</h1>
+    <p style="color:var(--dim)">这只是停掉了看板页面服务，任务与账本不受影响。</p>
+    <p>重新开启：<code>node relay.js board start</code></p></div>`;
+}
+/* ---------- 总览视图 ---------- */
+function renderOverview(projects) {
+  const cards = projects.map(p => `
+    <div class="pcard" onclick="gotoView('${esc(p.name)}')">
+      ${p.source && p.source !== "scan" ? '<button class="unreg" title="移出看板（项目下次调用接力工具会自动重新注册）" onclick="event.stopPropagation();unregCard(\'' + esc(p.path) + '\')">✕</button>' : ""}
+      <h3>${esc(p.name)}
+        <span class="badge ${p.status === "done" ? "ok" : p.status === "active" ? "" : "bad"}">${esc(p.status)}</span>
+        ${p.alert ? '<span class="badge bad">ALERT</span>' : ""}</h3>
+      <div class="row"><span class="st st-${esc(p.stage)}">${STAGE_CN[p.stage] || esc(p.stage || "-")}</span>
+        <div class="bar thin"><span style="width:${esc(p.percent ?? 0)}%"></span></div>
+        <span>${esc(p.done ?? 0)}/${esc(p.total ?? 0)}</span></div>
+      <div class="row"><span class="hb ${hbCls(p)}">心跳 ${ageStr(p.heartbeat_age)} 前</span>
+        <span>${esc(p.percent ?? 0)}%</span></div>
+    </div>`).join("") ||
+    '<div class="panel">（未发现带 .relay 的项目——可用 board.scan_roots 配置扫描根）</div>';
+  document.getElementById("main").innerHTML = `
+  <div class="top"><h1>项目总览</h1>
+    <span class="badge">发现 ${projects.length} 个项目</span>
+    <span class="hb live">Hub 活刷新 5s</span></div>
+  <div class="pcards">${cards}</div>
+  <div class="foot">点击项目卡进入其看板 · 左侧栏随时切换 · 停止服务在左下角</div>`;
+}
+/* ---------- 项目视图 ---------- */
+async function unregCard(p) {
+  if (!confirm("把该项目移出看板？（项目下次调用接力工具会自动重新注册）")) return;
+  await fetch("api/unregister", {method: "POST", body: JSON.stringify({path: p})});
+  location.reload();
+}
+function hbCls(d) { return (d.heartbeat_age == null || d.heartbeat_age > 2700) ? "stale" : "live"; }
+function stepper(d) {
+  const idx = (d.stages || []).indexOf(d.stage || "-");
+  return (d.stages || []).map((s, i) =>
+    `<span class="step ${i < idx ? "past" : ""} ${s === d.stage ? "now" : ""}">${STAGE_CN[s] || esc(s)}</span>`
+  ).join('<span style="color:var(--dim)">→</span>');
+}
+function cardHTML(t) {
+  const a = t.audit || {};
+  const st = esc(t.status);
+  return `<div class="tcard" style="border-left-color:${
+      t.status === "done" ? "var(--ok)" : t.status === "doing" ? "var(--accent)" :
+      (t.status === "failed" || t.status === "blocked") ? "var(--bad)" : "var(--line)"}"
+      onclick="drawer('${esc(t.id)}')">
+    <span class="tid">${esc(t.id)}</span>
+    <span class="st st-${st}">${st}</span>
+    <div class="ttl">${esc(t.title)}</div>
+    <div class="meta"><span>${esc(t.milestone || "-")}</span>
+      <span>尝试 ${esc(t.attempts ?? 0)}</span>
+      ${a.status && a.status !== "none" ? `<span>审计 ${esc(a.status)}</span>` : ""}
+      ${Number(t.crash_count) ? `<span>崩溃 ${esc(t.crash_count)}</span>` : ""}
+    </div></div>`;
+}
+function drawer(id) {
+  const t = (DATA.tasks || []).find(x => x.id === id);
+  if (!t) return;
+  const a = t.audit || {};
+  const v = t.verify || {};
+  const mask = document.createElement("div");
+  mask.className = "mask"; mask.onclick = () => { mask.remove(); dr.remove(); };
+  const dr = document.createElement("div");
+  dr.className = "drawer";
+  dr.innerHTML = `
+    <button class="close" onclick="this.parentElement.remove();document.querySelector('.mask').remove()">✕</button>
+    <h2>${esc(t.id)} ${esc(t.title)}</h2>
+    <span class="st st-${esc(t.status)}">${esc(t.status)}</span>
+    <div class="kv">
+      <b>里程碑</b><span>${esc(t.milestone || "-")}</span>
+      <b>依赖</b><span>${esc((t.depends || []).join(", ") || "-")}</span>
+      <b>验收</b><code>${esc(v.cmd || "手动验收")}</code>
+      <b>交付路径</b><span>${esc((t.deliver || []).join(", ") || "-")}</span>
+      <b>清理命令</b><code>${esc(t.cleanup || "-")}</code>
+      <b>认领</b><span>${esc(t.claimed_by || "-")}（尝试 ${esc(t.attempts ?? 0)}，崩溃 ${esc(t.crash_count ?? 0)}）</span>
+      <b>审计</b><span>${esc(a.status || "-")}${a.notes ? `：<br>${esc(a.notes)}` : ""}</span>
+      <b>结果</b><span>${esc(t.result || "-")}</span>
+      <b>更新</b><span>${esc(t.updated || "-")}</span>
+    </div>`;
+  document.body.append(mask); document.body.append(dr);
+}
+function renderBoard(d) {
+  const gates = d.gates || {};
+  const cnt = d.status_counts || {};
+  // 门禁：✓=已放行(绿) ◷=待审(琥珀) –=未设(灰)
+  const gate = (label, v) => {
+    if (v === "approved") return `<b class="g-ok">✓</b>${label}`;
+    if (v === "pending") return `<b class="g-pend">◷</b>${label}`;
+    return `<b class="g-no">–</b>${label}`;
+  };
+  // 活跃状态计数：只显示非 done 的非零项（done 数由下方进度条表达）
+  const CNT_COLOR = {doing: "var(--accent)", failed: "var(--bad)",
+                     blocked: "var(--bad)", todo: "var(--dim)"};
+  const active = ["doing", "failed", "blocked", "todo"]
+    .filter(k => cnt[k]).map(k =>
+      `<span class="stat" title="${esc(k)} 任务数"><span style="color:${CNT_COLOR[k]}">●</span>${esc(cnt[k])}</span>`).join("");
+  const budget = d.budget || {};
+  const budgetHTML = budget.max_rounds ? `
+    <span class="badge">轮次预算 ${esc(budget.used_rounds ?? 0)}/${esc(budget.max_rounds)}</span>
+    <div class="bar thin"><span style="width:${Math.min(100, (budget.used_rounds ?? 0) * 100 / budget.max_rounds)}%"></span></div>` : "";
+  const kanban = COLS.map(([key, cn]) => {
+    const list = (d.tasks || []).filter(t => t.status === key);
+    return `<div class="col"><h3>${cn} · ${key}<span class="n">${list.length}</span></h3>
+      ${list.map(cardHTML).join("") || '<div style="color:var(--dim);font-size:12px">（空）</div>'}</div>`;
+  }).join("");
+  const runs = (d.runs || []).slice().reverse().map(r => {
+    const ok = Number(r.exit) === 0;
+    return `<tr><td>R${esc(r.round)}</td><td>${esc(r.ts)}</td><td>${esc(r.task || "里程碑推进")}</td>
+      <td class="ex ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"} ${esc(r.exit)}</td><td>${esc(r.secs)}s</td></tr>`;
+  }).join("") || '<tr><td>（尚无执行记录）</td></tr>';
+  const audits = (d.audits || []).map(a =>
+    `<li><code>${esc(a.file)}</code>：<b style="color:${a.verdict === "PASS" ? "var(--ok)" : "var(--bad)"}">${esc(a.verdict)}</b></li>`
+  ).join("") || "<li>（尚无审计轮）</li>";
+  const sessions = (d.sessions || []).map(s =>
+    `<li>#${esc(s.n)} <code>${esc(String(s.session_id).slice(0, 24))}</code> ${esc(s.status)} 交接 ${esc(s.handoff || "-")}</li>`
+  ).join("") || "<li>（尚无会话登记）</li>";
+  const pct = d.percent || 0;
+  const hbText = d.heartbeat_age == null
+    ? "心跳 无记录" : `心跳 ${ageStr(d.heartbeat_age)} 前`;
+  const hbClsName = d.heartbeat_age == null ? "none" : hbCls(d);
+  document.getElementById("main").innerHTML = `
+  <div class="top">
+    <h1>${esc(d.project)}</h1>
+    <span class="badge ${d.status === "done" ? "ok" : d.status === "active" ? "" : "bad"}">${esc(d.status)}</span>
+    <span class="stats">
+      <span class="stat" title="门禁：门1=提案、门2=计划的人工放行；✓已放行 ◷待审 –未设">${gate("门1", gates.proposal || "-")}<span style="opacity:.5">·</span>${gate("门2", gates.plan || "-")}</span>
+      <span class="sep"></span>
+      <span class="stat" title="链心跳：无人值守链最近一次活动距今；绿=鲜活 红=超龄 ○=无记录"><span class="hb ${hbClsName}" id="hb">${hbText}</span></span>
+      <span class="sep"></span>
+      <span class="stat" title="当前里程碑"><span class="flag">⚑</span>${esc(d.current_milestone)}</span>
+      ${d.watchdog_restarts ? `<span class="sep"></span><span class="stat" title="watchdog 自动拉链次数">⟳ ${esc(d.watchdog_restarts)}</span>` : ""}
+      ${active ? `<span class="sep"></span>${active}` : ""}
+    </span>
+  </div>
+  <div class="stepper">${stepper(d)}</div>
+  <div class="prog"><span class="pct">${pct}<span style="font-size:15px;color:var(--dim)">%</span></span>
+    <div class="bar"><span style="width:${pct}%"></span></div>
+    <span style="color:var(--dim)">${esc(d.done)}/${esc(d.total)} done</span>${budgetHTML}</div>
+  ${d.alert ? `<div class="alert"><b>⚠ ALERT — 需人工介入</b>
+${esc(d.alert)}</div>` : ""}
+  <div class="kanban">${kanban}</div>
+  <div class="grid2">
+    <div class="panel"><h2>轮次时间线</h2><table><tbody>${runs}</tbody></table></div>
+    <div class="panel"><h2>审计与会话</h2><ul>${audits}</ul><ul>${sessions}</ul></div>
+  </div>
+  <div class="foot">账本投影 · 渲染 ${esc(d.updated)} · ${MODE === "standalone" ? "静态快照" : "Hub 活刷新 5s"} · 点击任务卡看详情</div>`;
+}
+/* ---------- 停止服务（受控停机：只停看板页面服务，不动任务账本） ---------- */
+async function stopHub() {
+  if (!confirm("停止看板服务？\\n（只是关闭看板页面服务，任务与账本不受影响；可随时 board start 重开）")) return;
+  const m = document.getElementById("moreMenu");
+  if (m) m.style.display = "none";
+  try {
+    await fetch("api/stop", {method: "POST"});
+  } catch (e) { /* 已停 */ }
+  STOPPED = true;
+  renderStopped();
+  const nav = document.getElementById("nav");
+  if (nav) nav.innerHTML = '<div class="label">服务已停止</div>';
+}
+/* ---------- 主循环 ---------- */
+let SHELL_BUILT = false;
+let looping = false;
+async function loop() {
+  if (STOPPED || looping) return;
+  looping = true;
+  try {
+    await probe();
+    if (!SHELL_BUILT) { shell(); SHELL_BUILT = true; }  // 先建侧栏+主区壳，再往 #main/#nav 渲染
+    if (MODE === "hub") {
+      PROJECTS = await fetchJSON("hub.json").then(d => (d && d.projects) || []) || [];
+      if (VIEW) {
+        const d = await fetchJSON(projectDataUrl(VIEW));
+        if (d) { DATA = d; base = Date.now(); }
+        renderBoard(DATA);
+      } else {
+        renderOverview(PROJECTS);
+      }
+    } else {
+      renderBoard(DATA);
+      const d = await fetchJSON("board.json").catch(() => null);
+      if (d) { DATA = d; base = Date.now(); renderBoard(DATA); }
+    }
+    renderNav();
+  } catch (e) {
+    // 首帧取数竞态/瞬时失败：给出可见提示，5s 后自动重试，不留空白主区
+    const m = document.getElementById("main");
+    if (m && !m.innerHTML.trim())
+      m.innerHTML = '<div class="panel" style="margin-top:24px">看板数据取数失败，5 秒后自动重试…</div>';
+  } finally { looping = false; }
+}
+loop();
+setInterval(() => {
+  if (STOPPED || !VIEW && MODE !== "standalone") return;
+  if (DATA.heartbeat_age != null) {
+    const el = document.getElementById("hb");
+    if (el) el.textContent = "心跳 " + ageStr(DATA.heartbeat_age + (Date.now() - base) / 1000 | 0) + " 前";
+  }
+}, 1000);
+setInterval(loop, 5000);
+</script>
+</body>
+</html>

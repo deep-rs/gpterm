@@ -1228,7 +1228,7 @@ impl MainWindow {
                     .title("关于深度终端")
                     .product_icon(product_icon)
                     .product_name("深度终端")
-                    .version("6.5.22")
+                    .version("6.6.0")
                     .description(
                         "深度终端是深度科技为深度操作系统量身打造的终端模拟器，\
                          支持分屏、远程管理、自定义主题等特性。",

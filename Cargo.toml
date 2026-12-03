@@ -1,6 +1,6 @@
 [package]
 name = "deepin-terminal"
-version = "6.5.22"
+version = "6.6.0"
 edition = "2024"
 description = "Deepin Terminal re-implemented on GPUI Kit + dtk-gpui"
 license = "GPL-3.0-or-later"

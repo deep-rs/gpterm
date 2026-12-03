@@ -1,0 +1,102 @@
+# 功能对照矩阵（vs Deepin Terminal 6.5.22）
+
+本文件逐项对照原版 Qt/DTK 实现与本仓 Rust/dtk-gpui 实现，是里程碑 M1–M8 的验收清单。
+
+- **功能基线**：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
+  系统 `/usr/bin/deepin-terminal`（6.5.40）不作为基线。
+- **状态图例**：
+  - ✅ 已实现且按原版逐项验证通过（有单测或截图证据）
+  - 🟡 已有实现/雏形，未逐项对齐或未验证
+  - ⬜ 未开始
+- 本矩阵在 M1 建立骨架（按原版源码模块盘点），随后每个里程碑完成时更新状态并补证据
+  （测试名、截图路径、手工验收记录）。
+
+## 一、窗口与进程生命周期
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 1.1 | 主窗口创建、标题栏、菜单 | `src/main/mainwindow.cpp`、`src/views/titlebar.cpp` | `src/app.rs`、`src/main.rs` | 🟡 | 菜单项已有（新建窗口/自定义命令/远程管理/设置/主题/帮助/关于/退出） |
+| 1.2 | 窗口模式 normal/maximum/fullscreen/splitscreen | `mainwindow.cpp`、`utils.cpp` `parseCommandLine` | `src/main.rs`、`src/cli.rs` | 🟡 | 命令行 `-m` 未实现 |
+| 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState` | 🟡 | 字段与文件格式需对齐原版 |
+| 1.4 | 多窗口管理、新窗口偏移 | `windowsmanager.cpp` | `src/app.rs` `open_new_window` | 🟡 | |
+| 1.5 | DBus 单实例、参数转发、服务接口 | `src/main/dbusmanager.cpp`、`service.cpp`、`terminalapplication.cpp` | — | ⬜ | M7 |
+| 1.6 | 雷神（quake）窗口 | `mainwindow.cpp`、`termwidgetpage.cpp` `slotQuake*` | — | ⬜ | M7 |
+| 1.7 | `dsg-terminal-exec://` 协议 | `terminalapplication.cpp` | — | ⬜ | M7 |
+
+## 二、标签页 / 工作区 / 分屏
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 2.1 | 标签页新建/切换/关闭 | `src/views/tabbar.cpp` | `src/app.rs` `TabState` | 🟡 | |
+| 2.2 | 标签拖拽排序 | `tabbar.cpp` | — | ⬜ | M4 |
+| 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | — | ⬜ | M4 |
+| 2.4 | 标签右键菜单 | `tabbar.cpp` | — | ⬜ | M4 |
+| 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | — | ⬜ | M4 |
+| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | 🟡 | 分屏与关闭已有；方向键焦点需对齐 |
+| 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | 🟡 | |
+| 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4 |
+
+## 三、终端核心（TermWidget）
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 3.1 | PTY 创建、shell 启动、`-e` 执行 | `src/views/termwidget.cpp` | `src/terminal.rs`（portable-pty） | 🟡 | |
+| 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.3 | 终端仿真（滚动回看、选区、URL） | `termwidget.cpp`（Qt 内置） | `src/terminal.rs`（alacritty_terminal） | 🟡 | |
+| 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | 🟡 | |
+| 3.5 | 光标形状与闪烁 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp` | `src/terminal.rs` | 🟡 | 模糊依赖合成器 |
+| 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | — | ⬜ | M3 |
+| 3.10 | 字体选择器 | `settings.cpp`、`utils.cpp` | `src/app.rs` 设置对话框（文本框） | 🟡 | 需换成原版字体选择器 |
+| 3.11 | 编码切换（encodepanel） | `src/encodeplugin/*` | — | ⬜ | M7 |
+| 3.12 | sz/rz 上传下载 | `termwidget.cpp` | — | ⬜ | M7 |
+
+## 四、设置、主题、快捷键
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog` | 🟡 | 现有字体/字号/历史/透明度/主题/光标/模糊/ctrl 缩放等子集 |
+| 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | 🟡 | **只认斜杠段，点号段读不到** → M2 |
+| 4.3 | 主题菜单：跟随系统/浅/深/10 内置/自定义 | `settings.cpp`、`views/customthemesettingdialog.cpp`、`themepreviewarea.cpp` | `src/theme.rs`、`src/app.rs` | 🟡 | 内置 10 套 + 自定义编辑/预览待对齐 |
+| 4.4 | 自定义主题文件 `customTheme.colorscheme` | `customthemesettingdialog.cpp`、`utils.cpp` `expand_theme` | `src/theme.rs` | 🟡 | **当前读 `custom-theme.conf`，不兼容** → M2 |
+| 4.5 | 快捷键查看/修改/冲突检测/恢复默认 | `src/settings/shortcutmanager.cpp` | `src/keys.rs` | 🟡 | 匹配已实现；管理器 UI 待做 |
+| 4.6 | 设置项默认值与原版一致 | `settings.cpp` | `src/config.rs` `Settings::default` | 🟡 | 需逐项核对 |
+
+## 五、远程管理与自定义命令
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 5.1 | 远程管理面板（分组、搜索、增删改） | `src/remotemanage/*` | `src/app.rs` `render_remote_dialog` | 🟡 | 现为简化对话框 |
+| 5.2 | 服务器字段（地址/用户/端口/密码/私钥/编码/分组） | `serverconfigoptdlg.cpp`、`groupconfigoptdlg.cpp` | `src/config.rs` | 🟡 | |
+| 5.3 | 连接与执行（ssh 参数拼装、密码注入） | `serverconfigmanager.cpp` | `src/app.rs` `connect_server` | 🟡 | |
+| 5.4 | `server-config.conf` INI 分组兼容 | `serverconfigmanager.cpp` | `src/config.rs` | 🟡 | **当前写 TOML，不兼容** → M2 |
+| 5.5 | 自定义命令面板（分组、搜索、增删改） | `src/customcommand/*` | `src/app.rs` `render_commands_dialog` | 🟡 | 现为简化对话框 |
+| 5.6 | `command-config.conf` 兼容 | `customcommandplugin.cpp` | `src/config.rs` | 🟡 | 格式待对齐 |
+
+## 六、系统集成 / 打包 / 其他
+
+| # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | 仅 -e/-w/-t/-h/-v |
+| 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
+| 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
+| 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
+| 6.5 | 单测/门禁 `scripts/check.sh` | `tests/` | `src/keys.rs` 单测 | 🟡 | M1 建立 |
+
+## 已知重点差异（按优先级）
+
+1. **配置兼容（M2，阻塞用户迁移）**
+   - `ConfigStore` 只识别 `[group/key]` 斜杠段，读不到原版 DSettings 点号段；
+   - `server-config.conf` 被写成 TOML，原版是 INI 分组 `user@host@port`；
+   - 自定义主题读 `custom-theme.conf`，原版是 `customTheme.colorscheme` 且 `expand_theme` 存路径。
+2. **CLI 选项缺失（M7）**：`-m/-C/-q/--keep-open` 未解析。
+3. **DBus/单实例（M7）**：当前多进程各自为政，无法把参数转发给已运行实例。
+4. **终端右键菜单与编码/上传下载（M3/M7）**：尚未实现。
+
+## 维护方式
+
+- 每完成一个里程碑，把对应行状态改为 ✅ 并在「备注」写证据（测试名/截图/commit）。
+- 新增差异直接追加到「已知重点差异」，解决后注明里程碑与 commit，不删历史。
+- 状态只能由验证过的人/会话升级，禁止未验证就标 ✅。

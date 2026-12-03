@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T14:52:21+08:00",
+  "updated": "2026-12-03T14:57:02+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -69,7 +69,7 @@
       "id": "T1",
       "title": "初始化 git 仓库、.gitignore 与源码基线提交",
       "milestone": "M1",
-      "status": "doing",
+      "status": "done",
       "depends": [],
       "verify": {
         "type": "shell",
@@ -83,10 +83,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": "runner-lane1-round1",
-      "claimed_at": "2026-12-03T14:52:21+08:00",
-      "result": null,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:05+08:00",
       "updated": "2026-12-03T14:52:21+08:00"
     },
@@ -94,7 +97,7 @@
       "id": "T2",
       "title": "补齐 README、AGENTS 与功能对照矩阵 docs/parity.md",
       "milestone": "M1",
-      "status": "todo",
+      "status": "done",
       "depends": [],
       "verify": {
         "type": "shell",
@@ -108,12 +111,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:05+08:00",
-      "updated": "2026-12-03T14:43:05+08:00"
+      "updated": "2026-12-03T14:54:38+08:00"
     },
     {
       "id": "T3",

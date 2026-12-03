@@ -35,8 +35,8 @@
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [ ] T1 初始化 git 仓库、.gitignore 与源码基线提交
-- [ ] T2 补齐 README、AGENTS 与功能对照矩阵 docs/parity.md
+- [x] T1 初始化 git 仓库、.gitignore 与源码基线提交
+- [x] T2 补齐 README、AGENTS 与功能对照矩阵 docs/parity.md
 - [ ] T3 统一版本号到 6.6.0（Cargo/debian/About）
 - [ ] T4 补齐 src/*.rs 的 SPDX 许可头与 2026 版权年份
 - [ ] T5 清理编译警告并建立 scripts/check.sh 本地门禁
