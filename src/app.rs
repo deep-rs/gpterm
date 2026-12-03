@@ -25,6 +25,9 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
+/// 原版设置里光标形状 buttongroup 的四个选项（▐ _ | ▂）。
+const CURSOR_SHAPE_LABELS: [&str; 4] = ["▐ 方块", "_ 下划线", "| I 型", "▂ 粗下划线"];
+
 #[derive(Clone)]
 enum DialogKind {
     Settings,
@@ -314,6 +317,13 @@ impl MainWindow {
             .position(|t| *t == selected_theme)
             .or_else(|| THEMES.iter().position(|t| *t == settings.theme))
             .unwrap_or(1);
+        // 对话框的临时状态从已保存配置恢复，否则打开设置再点“确定”会把
+        // 用户设置重置成默认值。
+        let dialog_cursor_shape = settings.cursor_shape.clamp(0, 3) as usize;
+        let dialog_auto_copy = settings.auto_copy_selection;
+        let dialog_cursor_blink = settings.cursor_blink;
+        let dialog_blur = settings.blurred_background;
+        let dialog_ctrl_scroll = settings.ctrl_scroll_zoom;
         let mut this = Self {
             settings,
             scheme,
@@ -338,11 +348,11 @@ impl MainWindow {
             selected_server: None,
             selected_command: None,
             settings_theme,
-            cursor_shape: 0,
-            auto_copy: true,
-            cursor_blink: true,
-            blur_background: false,
-            ctrl_scroll_zoom: true,
+            cursor_shape: dialog_cursor_shape,
+            auto_copy: dialog_auto_copy,
+            cursor_blink: dialog_cursor_blink,
+            blur_background: dialog_blur,
+            ctrl_scroll_zoom: dialog_ctrl_scroll,
             alert_text: String::new(),
             _search_subscription: search_subscription,
         };
@@ -615,7 +625,7 @@ impl MainWindow {
             SliderValue::Single(v) => v.round() as i32,
             SliderValue::Range(a, _) => a.round() as i32,
         };
-        self.settings.cursor_shape = self.cursor_shape as i32;
+        self.settings.cursor_shape = (self.cursor_shape as i32).clamp(0, 3);
         self.settings.cursor_blink = self.cursor_blink;
         self.settings.auto_copy_selection = self.auto_copy;
         self.settings.blurred_background = self.blur_background;
@@ -1119,10 +1129,12 @@ impl MainWindow {
                 div().flex().gap(px(8.)).child(
                     PushButton::new("settings-cursor-shape", "光标形状")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.cursor_shape = (this.cursor_shape + 1) % 3;
+                            // 原版 advanced.cursor.cursor_shape 是 4 选一：
+                            // ▐ 方块 / _ 下划线 / | I 型 / ▂ 粗下划线。
+                            this.cursor_shape = (this.cursor_shape + 1) % CURSOR_SHAPE_LABELS.len();
                             cx.notify();
                         })),
-                ).child(format!("{}", self.cursor_shape)),
+                ).child(CURSOR_SHAPE_LABELS[self.cursor_shape.min(3)]),
             )
             .child(
                 div().flex().justify_end().gap(px(8.)).mt(px(10.))

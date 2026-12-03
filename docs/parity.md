@@ -44,9 +44,9 @@
 | 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs`（`ExitPolicy`）、`src/app.rs`（`handle_child_exit`） | ✅ | T10：默认自动关闭；`-e` 隐含 keep-open；`-C` 非 keep-open 自动补 `exit`；keep-open 打印提示、任意键退出；Xvfb 实测 + 5 项单测。非 0 退出的标题反馈待 M4 的 `%w` 语义修正 |
 | 3.3 | 终端仿真（滚动回看、选区、URL） | `termwidget.cpp`（Qt 内置） | `src/terminal.rs`（alacritty_terminal） | 🟡 | |
 | 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | ✅ | T11：全历史（含 scrollback）子串匹配；next/prev 按原版方向并在端点回绕；命中行滚到视口顶部并选中高亮；原版固定区分大小写（默认勾选，保留复选框作为开关）。7 项搜索单测 + Xvfb 实测（row 42 回滚、双向回绕、大小写） |
-| 3.5 | 光标形状与闪烁 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
-| 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
-| 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp` | `src/terminal.rs` | 🟡 | |
+| 3.5 | 光标形状与闪烁 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs` | ✅ | T12：四形状（方块/下划线/I 型/粗下划线）+ DECSCUSR 覆盖；闪烁半周期 500ms、按键/焦点重置相位、失焦实心（方块转描边）；初始可见。修 RGB→HSLA 误用（光标/文字颜色此前被当 HSL 解释）。Xvfb 四形状 + 闪烁开关 + 失焦实测 |
+| 3.6 | 历史行数上限 | `termwidget.cpp` | `src/terminal.rs` | ✅ | T12：启动读 `advanced.scroll.history_size`，设置变更实时 `Term::set_options`（缩小时立即丢弃最旧行）；Xvfb 实测 5000→100 后回滚顶部从 row 1 变为 row 180。负值（原版=无限文件历史）暂按 0 处理，留 M5 |
+| 3.7 | 鼠标滚轮上报/ctrl+滚轮缩放 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs`、`src/keys.rs` | ✅ | T12：一格 3 行（gpui `Lines(3)` 对齐 QScrollBar wheelScrollLines=3）、方向修正；程序鼠标模式上报 64/65（legacy+SGR）；备用屏幕发 Up/Down（支持 DECCKM SS3）；Ctrl+滚轮仅焦点终端缩放、其余忽略；`scroll_on_key` 回到最新输出。Xvfb 实测 3 行/格、less 滚动、64/65 上报、ctrl 缩放 |
 | 3.8 | 透明度/背景模糊 | `mainwindow.cpp`、`termwidget.cpp` | `src/terminal.rs` | 🟡 | 模糊依赖合成器 |
 | 3.9 | 右键菜单全项（复制/粘贴/全选/查找/编码/上传下载等） | `termwidget.cpp` | — | ⬜ | M3 |
 | 3.10 | 字体选择器 | `settings.cpp`、`utils.cpp` | `src/app.rs` 设置对话框（文本框） | 🟡 | 需换成原版字体选择器 |

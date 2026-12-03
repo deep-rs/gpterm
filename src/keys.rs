@@ -16,8 +16,22 @@ fn modifier_param(m: Modifiers) -> u8 {
     1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control)
 }
 
+/// 修饰键本身（按下 Shift/Ctrl/Alt 等不产生字符）。原版 keyPressEvent 会
+/// 跳过它们，避免把按键名写进终端，也避免触发“按键滚动”。
+pub fn is_modifier_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "shift" | "control" | "ctrl" | "alt" | "option" | "meta" | "super" | "platform" | "cmd"
+            | "command" | "fn"
+    )
+}
+
 /// Encode a single key press into the byte sequence understood by the shell.
-pub fn encode(key: &str, mods: Modifiers) -> Option<Vec<u8>> {
+///
+/// `app_cursor` 对应 DECCKM（应用光标键模式）：less/vim 等程序会开启该模式，
+/// 此时未加修饰的方向键/Home/End 用 SS3（`ESC O A`）而不是 CSI（`ESC [ A`），
+/// 与原版 `Vt102Emulation` 的 `CursorKeysState` 一致。
+pub fn encode_with_mode(key: &str, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
     // A single printable character (notably a literal space) must not be
     // trimmed away; only named keys such as " Return " need whitespace
     // normalization.
@@ -64,7 +78,11 @@ pub fn encode(key: &str, mods: Modifiers) -> Option<Vec<u8>> {
                     format!("\x1b[{n};{m}~").into_bytes()
                 }
             } else if m == 1 {
-                format!("\x1b[{code}").into_bytes()
+                if app_cursor {
+                    format!("\x1bO{code}").into_bytes()
+                } else {
+                    format!("\x1b[{code}").into_bytes()
+                }
             } else {
                 format!("\x1b[1;{m}{code}").into_bytes()
             }
@@ -202,14 +220,43 @@ mod tests {
 
     #[test]
     fn ctrl_and_arrows() {
-        assert_eq!(encode("c", Modifiers { control: true, ..Default::default() }), Some(vec![3]));
         assert_eq!(
-            encode("Up", Modifiers::default()),
+            encode_with_mode("c", Modifiers { control: true, ..Default::default() }, false),
+            Some(vec![3])
+        );
+        assert_eq!(
+            encode_with_mode("Up", Modifiers::default(), false),
             Some(b"\x1b[A".to_vec())
         );
         assert_eq!(
-            encode("Up", Modifiers { control: true, ..Default::default() }),
+            encode_with_mode("Up", Modifiers { control: true, ..Default::default() }, false),
             Some(b"\x1b[1;5A".to_vec())
+        );
+    }
+
+    #[test]
+    fn application_cursor_keys_use_ss3() {
+        // DECCKM 开启时 less/vim 期望 SS3；带修饰键仍用 CSI。
+        assert_eq!(
+            encode_with_mode("Up", Modifiers::default(), true),
+            Some(b"\x1bOA".to_vec())
+        );
+        assert_eq!(
+            encode_with_mode("Down", Modifiers::default(), true),
+            Some(b"\x1bOB".to_vec())
+        );
+        assert_eq!(
+            encode_with_mode("Home", Modifiers::default(), true),
+            Some(b"\x1bOH".to_vec())
+        );
+        assert_eq!(
+            encode_with_mode("Up", Modifiers { control: true, ..Default::default() }, true),
+            Some(b"\x1b[1;5A".to_vec())
+        );
+        // 普通模式不受影响。
+        assert_eq!(
+            encode_with_mode("Up", Modifiers::default(), false),
+            Some(b"\x1b[A".to_vec())
         );
     }
 }

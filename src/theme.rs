@@ -20,12 +20,15 @@ impl Rgb {
     }
 
     pub fn hsla(self) -> gpui_kit::Hsla {
-        gpui_kit::hsla(
-            self.r as f32 / 255.0,
-            self.g as f32 / 255.0,
-            self.b as f32 / 255.0,
-            1.0,
-        )
+        // 不能走 `gpui_kit::hsla(r, g, b, a)`：那个函数四个参数是 H/S/L/A。
+        // 配色方案里存的是 RGB，必须先按 RGB 构造再转 HSL。
+        gpui_kit::Rgba {
+            r: self.r as f32 / 255.0,
+            g: self.g as f32 / 255.0,
+            b: self.b as f32 / 255.0,
+            a: 1.0,
+        }
+        .into()
     }
 
     pub fn blend(self, other: Rgb, alpha: f64) -> Rgb {

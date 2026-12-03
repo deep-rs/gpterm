@@ -12,7 +12,8 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{
-    ClearMode, Color, Handler, NamedColor, Processor, Rgb as VteRgb,
+    ClearMode, Color, CursorShape as VteCursorShape, CursorStyle as VteCursorStyle, Handler,
+    NamedColor, Processor, Rgb as VteRgb,
 };
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender, unbounded};
@@ -28,6 +29,7 @@ use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::config::Settings;
 use crate::keys::{self, Modifiers as KeyModifiers};
@@ -363,12 +365,14 @@ fn rgba(scheme_color: crate::theme::Rgb) -> [u8; 4] {
 }
 
 fn hsla_from(rgba_value: [u8; 4]) -> gpui_kit::Hsla {
-    hsla(
-        rgba_value[0] as f32 / 255.0,
-        rgba_value[1] as f32 / 255.0,
-        rgba_value[2] as f32 / 255.0,
-        rgba_value[3] as f32 / 255.0,
-    )
+    // 网格里存的是 RGBA；`gpui_kit::hsla` 的四个参数是 H/S/L/A，不能直接传。
+    gpui_kit::Rgba {
+        r: rgba_value[0] as f32 / 255.0,
+        g: rgba_value[1] as f32 / 255.0,
+        b: rgba_value[2] as f32 / 255.0,
+        a: rgba_value[3] as f32 / 255.0,
+    }
+    .into()
 }
 
 pub struct Terminal {
@@ -403,8 +407,18 @@ pub struct Terminal {
     font_size: f32,
     cell_width: f32,
     line_height: f32,
-    cursor_visible: bool,
+    /// 创建 Term 时使用的配置，运行期改历史/光标样式时整体写回
+    /// （`Term::set_options` 会同步 grid 的历史上限）。
+    term_config: TermConfig,
+    /// 光标闪烁相位锚点：原版 `_blinkCursorTimer->start()` 在创建、按键、焦点
+    /// 变化时重置，使可见相位重新开始。
+    blink_anchor: Instant,
+    /// 上一次渲染时闪烁是否在计时（有焦点且开启闪烁）；后台任务据此决定是否重绘。
+    blink_active: bool,
     blink_task: Task<()>,
+    focus_subscriptions: Vec<gpui_kit::Subscription>,
+    /// 触控板像素滚动的行累加器，凑满一行才滚动，避免每次事件抖动。
+    scroll_accum: f32,
     selecting: bool,
     search_query: String,
     search_case_sensitive: bool,
@@ -499,13 +513,17 @@ impl Terminal {
         let mut term_config = TermConfig::default();
         term_config.scrolling_history = settings.history_size;
         term_config.semantic_escape_chars = ",│`|:\"' ()[]{}<>\t".to_string();
+        // 原版 TermWidget 构造：setHistorySize + setKeyboardCursorShape +
+        // setBlinkingCursor。alacritty 把设置值作为默认光标样式，应用发来的
+        // DECSCUSR 会写入 Term 内部的覆盖样式（与原版 cursorChanged 一致）。
+        term_config.default_cursor_style = cursor_style_from_settings(settings);
         let term_size = TermDimensions {
             cols,
             rows,
             history: settings.history_size,
         };
         let listener = Listener::default();
-        let term = Term::new(term_config, &term_size, listener.clone());
+        let term = Term::new(term_config.clone(), &term_size, listener.clone());
 
         let font_size = Self::font_px(settings.font_size);
         let cell_width = font_size * 0.62;
@@ -542,8 +560,12 @@ impl Terminal {
             font_size,
             cell_width,
             line_height,
-            cursor_visible: true,
+            term_config,
+            blink_anchor: Instant::now(),
+            blink_active: false,
             blink_task: Task::ready(()),
+            focus_subscriptions: Vec::new(),
+            scroll_accum: 0.0,
             selecting: false,
             search_query: String::new(),
             // 原版 `HistorySearch` 固定 `Qt::CaseSensitive`；复选框默认勾选以保持默认行为一致。
@@ -553,6 +575,18 @@ impl Terminal {
             action_handler: None,
         };
         let mut this = this;
+        // 原版 TerminalDisplay 在 focusIn 启动闪烁计时、focusOut 停止并显示实心
+        // 光标；分屏里只有获得焦点的终端闪烁。窗口失活由渲染时的
+        // `window.is_window_active()` 一并判断。
+        let focus_sub = cx.on_focus(&this.focus_handle, window, |this, _window, cx| {
+            this.reset_blink();
+            cx.notify();
+        });
+        let blur_sub = cx.on_blur(&this.focus_handle, window, |this, _window, cx| {
+            this.reset_blink();
+            cx.notify();
+        });
+        this.focus_subscriptions = vec![focus_sub, blur_sub];
         this.start_blink(window, cx);
         // 原版 TermWidget 构造末尾把 `-C` 脚本直接送入终端；非 keep-open 时
         // payload 里已带 `exit`，脚本跑完即触发自动关闭。
@@ -603,21 +637,45 @@ impl Terminal {
         .detach();
     }
 
-    fn start_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.settings.cursor_blink {
-            return;
+    /// 原版 `_blinkCursorTimer->start()`：重新从可见相位开始计时。
+    fn reset_blink(&mut self) {
+        self.blink_anchor = Instant::now();
+    }
+
+    /// 原版闪烁相位：每 `cursorFlashTime()/2` 翻转一次，初始为可见。
+    fn blink_visible(&self) -> bool {
+        blink_phase_visible(self.blink_anchor.elapsed().as_millis())
+    }
+
+    /// 后台计时任务下一次唤醒的延迟。闪烁进行中精确对齐相位边界（原版计时器
+    /// 每半周期触发一次），否则低频轮询，等设置/焦点变化后恢复。
+    fn next_blink_delay(&self) -> Duration {
+        if !self.blink_active {
+            return Duration::from_millis(250);
         }
+        let interval = BLINK_INTERVAL_MS as u128;
+        let elapsed = self.blink_anchor.elapsed().as_millis();
+        let to_boundary = interval - (elapsed % interval);
+        Duration::from_millis(to_boundary.max(10) as u64)
+    }
+
+    fn start_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
         let window_handle = window.window_handle();
         self.blink_task = cx.spawn(move |weak: gpui_kit::WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
                 loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(530))
-                        .await;
+                    let delay = match weak.update(&mut cx, |this, _| this.next_blink_delay()) {
+                        Ok(delay) => delay,
+                        Err(_) => break,
+                    };
+                    cx.background_executor().timer(delay).await;
                     let alive = weak.update(&mut cx, |this, cx| {
-                        this.cursor_visible = !this.cursor_visible;
-                        cx.notify();
+                        // 只在闪烁计时中重绘；相位由 `blink_anchor` 计算，
+                        // 不会因任务唤醒时刻漂移而错位。
+                        if this.blink_active {
+                            cx.notify();
+                        }
                     });
                     if alive.is_err() {
                         break;
@@ -790,7 +848,18 @@ impl Terminal {
 
     pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         self.font_size = Self::font_px(settings.font_size);
+        // 原版这些设置都是实时生效的：setKeyboardCursorShape /
+        // setBlinkingCursor / setHistorySize（termwidget.cpp:1251-1258, 240-245）。
+        let config_changed = sync_term_config(&mut self.term_config, &settings);
+        self.history_size = self.term_config.scrolling_history;
+        if config_changed {
+            // `set_options` 内部调用 `grid.update_history`：缩小时立即丢弃
+            // 最旧的行，放大时保留现有内容并放宽上限（与原版 CompactHistory
+            // 类型切换一致）。
+            self.term.set_options(self.term_config.clone());
+        }
         self.settings = settings;
+        self.reset_blink();
         cx.notify();
     }
 
@@ -964,18 +1033,41 @@ impl Terminal {
         self.write(&bytes);
     }
 
-    fn scroll_by(&mut self, lines: i32, cx: &mut Context<Self>) {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) {
-            let key = if lines > 0 { "Up" } else { "Down" };
-            for _ in 0..lines.abs().min(20) {
-                if let Some(bytes) = keys::encode(key, KeyModifiers::default()) {
-                    self.write(&bytes);
-                }
+    /// 备用屏幕没有回滚区：原版 `TerminalDisplay::wheelEvent` 模拟 Up/Down
+    /// 按键（每格 3 个），交给 less/vim 之类的程序自己滚动。
+    fn send_scroll_keys(&mut self, lines: i32) {
+        let key = if lines > 0 { "Up" } else { "Down" };
+        // less/vim 会开启 DECCKM，此时方向键走 SS3；不区分模式会让滚轮
+        // 在备用屏幕上完全无效。
+        let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
+        for _ in 0..lines.abs().min(20) {
+            if let Some(bytes) = keys::encode_with_mode(key, KeyModifiers::default(), app_cursor)
+            {
+                self.write(&bytes);
             }
-        } else {
-            self.term.scroll_display(Scroll::Delta(lines.max(-10000).min(10000)));
         }
-        cx.notify();
+    }
+
+    /// 程序开启鼠标上报时，滚轮按原版编码为 64/65 号按钮（`Vt102Emulation::
+    /// sendMouseEvent`：滚轮 cb>=4 时加 0x3c），不滚动本地历史。
+    fn wheel_report(&mut self, position: Point<Pixels>, up: bool) {
+        let (point, _) = self.cell_from_position(position);
+        let vp = self::term_viewport_row(&self.term, point).unwrap_or(0);
+        let x = point.column.0 as u16 + 1;
+        let y = vp as u16 + 1;
+        let cb = if up { 64 } else { 65 };
+        let bytes = if self.term.mode().contains(TermMode::SGR_MOUSE) {
+            format!("\x1b[<{};{};{}M", cb, x, y).into_bytes()
+        } else {
+            format!(
+                "\x1b[M{}{}{}",
+                (cb + 32) as u8 as char,
+                (x + 32) as u8 as char,
+                (y + 32) as u8 as char
+            )
+            .into_bytes()
+        };
+        self.write(&bytes);
     }
 
     fn action(&self, action: TerminalAction, window: &mut Window, cx: &mut App) {
@@ -1004,6 +1096,11 @@ impl Terminal {
         let keystroke = &event.keystroke;
         window.prevent_default();
         cx.stop_propagation();
+        // 原版每次按键都会重启闪烁计时，让光标先保持可见半个周期。
+        self.reset_blink();
+        if keys::is_modifier_key(&keystroke.key) {
+            return;
+        }
 
         if self.waiting_close {
             // keep-open 下进程已退出：任意键关闭本终端（原版 keyPressedSignal →
@@ -1156,8 +1253,14 @@ impl Terminal {
         } else {
             keystroke.key.clone()
         };
-        if let Some(bytes) = keys::encode(&key, mods) {
+        let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
+        if let Some(bytes) = keys::encode_with_mode(&key, mods, app_cursor) {
             self.write(&bytes);
+            // 原版“按键滚动”：按键送到终端后回到最新输出（修饰键除外）。
+            if self.settings.scroll_on_key {
+                self.term.scroll_display(Scroll::Bottom);
+                cx.notify();
+            }
         }
     }
 
@@ -1466,26 +1569,47 @@ impl Render for Terminal {
         let selection = self.selection_rects();
         let search = self.search_ranges();
         let background = theme::terminal_background(&self.scheme, self.settings.opacity);
-        let selection_color = hsla(
-            self.scheme.colors[4].r as f32 / 255.0,
-            self.scheme.colors[4].g as f32 / 255.0,
-            self.scheme.colors[4].b as f32 / 255.0,
-            0.35,
-        );
+        let selection_color = hsla_from([
+            self.scheme.colors[4].r,
+            self.scheme.colors[4].g,
+            self.scheme.colors[4].b,
+            90,
+        ]);
         let search_color = hsla(1.0, 0.75, 0.15, 0.35);
+        // 原版光标：形状/闪烁来自设置（DECSCUSR 可覆盖），只有获得焦点的
+        // TerminalDisplay 才闪烁；失焦时画实心（块光标改为描边）。
+        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
+        let cursor_style = self.term.cursor_style();
+        let blinking = cursor_style.blinking;
+        self.blink_active = blinking && focused;
+        let blink_visible = self.blink_visible();
         let cursor = {
             let content = self.term.renderable_content();
-            let shape = content.cursor.shape;
             alacritty_terminal::term::point_to_viewport(
                 self.term.grid().display_offset(),
                 content.cursor.point,
             )
-            .map(|p| (p.line, p.column, shape))
+            .map(|p| (p.line, p.column, content.cursor.shape))
+        };
+        // 0=方块 1=下划线 2=I 型 3=粗下划线（原版四种，alacritty 没有粗下划线，
+        // 用它自己的样式时按设置值区分粗细）。
+        let default_style = cursor_style_from_settings(&self.settings);
+        let cursor_kind = if cursor_style == default_style {
+            self.settings.cursor_shape.clamp(0, 3)
+        } else {
+            match cursor_style.shape {
+                VteCursorShape::Block | VteCursorShape::HollowBlock => 0,
+                VteCursorShape::Underline => 1,
+                VteCursorShape::Beam => 2,
+                VteCursorShape::Hidden => -1,
+            }
+        };
+        let show_cursor = match cursor {
+            Some((_, _, VteCursorShape::Hidden)) => false,
+            Some(_) => cursor_kind >= 0 && (!blinking || !focused || blink_visible),
+            None => false,
         };
         let cursor_color = self.scheme.cursor.hsla();
-        let show_cursor = self.settings.cursor_shape != 3
-            && (!self.settings.cursor_blink || self.cursor_visible)
-            && !self.context_menu.is_some();
         let weak = cx.weak_entity();
         let cell_width = self.cell_width;
         let row_height = self.line_height;
@@ -1498,6 +1622,59 @@ impl Render for Terminal {
             },
             move |bounds, _, window, cx| {
                 window.paint_quad(fill(bounds, background));
+                // 原版 drawTextFragment 先画光标再画字符（块光标下字符仍以
+                // 前景色覆盖在光标上）；闪烁隐藏相位只跳过光标本身。
+                if show_cursor {
+                    if let Some((row, col, _)) = cursor {
+                        if row < (bounds.size.height.as_f32() / row_height.max(1.0)) as usize {
+                            let x = bounds.origin.x + px(col.0 as f32 * cell_width);
+                            let y = bounds.origin.y + px(row as f32 * row_height);
+                            let cell = Bounds {
+                                origin: Point::new(x, y),
+                                size: size(px(cell_width), line_height_px),
+                            };
+                            match cursor_kind {
+                                // 方块：有焦点实心填充，失焦描边（TerminalDisplay::drawCursor）。
+                                0 if focused => window.paint_quad(fill(cell, cursor_color)),
+                                0 => window.paint_quad(gpui_kit::outline(
+                                    cell,
+                                    cursor_color,
+                                    gpui_kit::BorderStyle::Solid,
+                                )),
+                                // 下划线：1px 底边。
+                                1 => window.paint_quad(fill(
+                                    Bounds {
+                                        origin: Point::new(x, y + line_height_px - px(1.)),
+                                        size: size(px(cell_width), px(1.)),
+                                    },
+                                    cursor_color,
+                                )),
+                                // I 型：1px 左边竖线。
+                                2 => window.paint_quad(fill(
+                                    Bounds {
+                                        origin: Point::new(x, y),
+                                        size: size(px(1.), line_height_px),
+                                    },
+                                    cursor_color,
+                                )),
+                                // 粗下划线：底部 min(4px, 行高) 的厚条。
+                                _ => {
+                                    let thickness = px(line_height_px.as_f32().min(4.0));
+                                    window.paint_quad(fill(
+                                        Bounds {
+                                            origin: Point::new(
+                                                x,
+                                                y + line_height_px - thickness,
+                                            ),
+                                            size: size(px(cell_width), thickness),
+                                        },
+                                        cursor_color,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
                 for (row, line) in rows.iter().enumerate() {
                     let origin = Point::new(
                         bounds.origin.x,
@@ -1537,47 +1714,6 @@ impl Render for Terminal {
                             },
                             selection_color,
                         ));
-                    }
-                }
-                if show_cursor {
-                    if let Some((row, col, shape)) = cursor {
-                        if row < (bounds.size.height.as_f32() / row_height.max(1.0)) as usize {
-                            let x = bounds.origin.x + px(col.0 as f32 * cell_width);
-                            let y = bounds.origin.y + px(row as f32 * row_height);
-                            match shape {
-                                alacritty_terminal::vte::ansi::CursorShape::Block
-                                | alacritty_terminal::vte::ansi::CursorShape::HollowBlock => {
-                                    let rect = Bounds {
-                                        origin: Point::new(x, y),
-                                        size: size(px(cell_width), line_height_px),
-                                    };
-                                    if matches!(shape, alacritty_terminal::vte::ansi::CursorShape::HollowBlock) {
-                                        window.paint_quad(gpui_kit::outline(rect, cursor_color, gpui_kit::BorderStyle::Solid));
-                                    } else {
-                                        window.paint_quad(fill(rect, cursor_color.alpha(0.65)));
-                                    }
-                                }
-                                alacritty_terminal::vte::ansi::CursorShape::Underline => {
-                                    window.paint_quad(fill(
-                                        Bounds {
-                                            origin: Point::new(x, y + line_height_px - px(2.)),
-                                            size: size(px(cell_width), px(2.)),
-                                        },
-                                        cursor_color,
-                                    ));
-                                }
-                                alacritty_terminal::vte::ansi::CursorShape::Beam => {
-                                    window.paint_quad(fill(
-                                        Bounds {
-                                            origin: Point::new(x, y + px(1.)),
-                                            size: size(px(2.), line_height_px - px(2.)),
-                                        },
-                                        cursor_color,
-                                    ));
-                                }
-                                alacritty_terminal::vte::ansi::CursorShape::Hidden => {}
-                            }
-                        }
                     }
                 }
             },
@@ -1705,18 +1841,44 @@ impl Render for Terminal {
                 };
                 this.mouse_report(event.position, 2, false, mods);
             }))
-            .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, _, cx| {
-                let (dx, dy) = match event.delta {
-                    gpui_kit::ScrollDelta::Pixels(point) => (point.x.as_f32(), point.y.as_f32()),
-                    gpui_kit::ScrollDelta::Lines(point) => (point.x, point.y),
+            .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, window, cx| {
+                this.reset_blink();
+                let dy = match event.delta {
+                    gpui_kit::ScrollDelta::Pixels(point) => point.y.as_f32(),
+                    gpui_kit::ScrollDelta::Lines(point) => point.y,
                 };
-                if event.modifiers.control && this.settings.ctrl_scroll_zoom {
-                    this.settings.font_size = (this.settings.font_size + if dy > 0.0 { -1 } else { 1 })
-                        .clamp(6, 48);
-                    this.font_size = Self::font_px(this.settings.font_size);
+                let focused =
+                    this.focus_handle.is_focused(window) && window.is_window_active();
+                // 原版 TermWidget::wheelEvent：只有获得焦点的终端把 Ctrl+滚轮
+                // 用于缩放（且要求恰好 Ctrl，不带其他修饰键）；其余情况
+                // TerminalDisplay 不再滚动历史。
+                if event.modifiers.control
+                    && !event.modifiers.shift
+                    && !event.modifiers.alt
+                    && !event.modifiers.platform
+                {
+                    if focused && this.settings.ctrl_scroll_zoom && dy != 0.0 {
+                        // 原版 zoomIn/zoomOut：滚轮向上放大、向下缩小，步长 1。
+                        let delta = if dy > 0.0 { 1 } else { -1 };
+                        this.settings.font_size = (this.settings.font_size + delta).clamp(6, 48);
+                        this.font_size = Self::font_px(this.settings.font_size);
+                        cx.notify();
+                    }
+                    return;
+                }
+                let lines =
+                    wheel_scroll_lines(&event.delta, this.line_height, &mut this.scroll_accum);
+                if lines == 0 {
+                    return;
+                }
+                if this.term.mode().intersects(TermMode::MOUSE_MODE) {
+                    // 程序要鼠标事件：上报滚轮，不滚动本地回滚区。
+                    this.wheel_report(event.position, lines > 0);
+                } else if this.term.mode().contains(TermMode::ALT_SCREEN) {
+                    // 备用屏幕（less/vim）没有回滚：发送方向键。
+                    this.send_scroll_keys(lines);
                 } else {
-                    let lines = if dy.abs() > 0.5 { (-dy / 3.0).round() as i32 } else { (-dx / 3.0).round() as i32 };
-                    this.scroll_by(lines, cx);
+                    this.term.scroll_display(Scroll::Delta(lines));
                 }
                 cx.notify();
             }))
@@ -1737,6 +1899,90 @@ fn hostname() -> String {
 pub fn term_viewport_row<T>(term: &Term<T>, point: TermPoint) -> Option<usize> {
     let p = alacritty_terminal::term::point_to_viewport(term.grid().display_offset(), point)?;
     Some(p.line)
+}
+
+/// 光标闪烁半周期。原版计时器周期是 `QApplication::cursorFlashTime()/2`，
+/// 桌面默认 `cursorFlashTime` 为 1000ms。
+const BLINK_INTERVAL_MS: u64 = 500;
+
+/// 闪烁相位：0 开始可见，每半周期翻转（原版 `_cursorBlinking` 初始为 false，
+/// 即先显示后隐藏）。
+fn blink_phase_visible(elapsed_ms: u128) -> bool {
+    (elapsed_ms / BLINK_INTERVAL_MS as u128) % 2 == 0
+}
+
+/// 设置里的光标形状 0..3（原版 `advanced.cursor.cursor_shape`，buttongroup
+/// 顺序 ▐ _ | ▂）映射到 alacritty 的形状。alacritty 没有粗下划线，映射为
+/// Underline，绘制时按设置值加粗。
+fn cursor_shape_from_setting(shape: i32) -> VteCursorShape {
+    match shape {
+        1 => VteCursorShape::Underline,
+        2 => VteCursorShape::Beam,
+        3 => VteCursorShape::Underline,
+        _ => VteCursorShape::Block,
+    }
+}
+
+fn cursor_style_from_settings(settings: &Settings) -> VteCursorStyle {
+    VteCursorStyle {
+        shape: cursor_shape_from_setting(settings.cursor_shape),
+        blinking: settings.cursor_blink,
+    }
+}
+
+/// 把设置同步进 Term 配置；返回是否需要 `Term::set_options`。
+fn sync_term_config(config: &mut TermConfig, settings: &Settings) -> bool {
+    sync_term_config_values(
+        config,
+        settings.history_size,
+        settings.cursor_shape,
+        settings.cursor_blink,
+    )
+}
+
+fn sync_term_config_values(
+    config: &mut TermConfig,
+    history_size: usize,
+    cursor_shape: i32,
+    cursor_blink: bool,
+) -> bool {
+    let mut changed = false;
+    let cursor_style = VteCursorStyle {
+        shape: cursor_shape_from_setting(cursor_shape),
+        blinking: cursor_blink,
+    };
+    if config.default_cursor_style != cursor_style {
+        config.default_cursor_style = cursor_style;
+        changed = true;
+    }
+    if config.scrolling_history != history_size {
+        config.scrolling_history = history_size;
+        changed = true;
+    }
+    changed
+}
+
+/// 滚轮增量换算成带符号行数：正值向历史回滚（滚轮向上）。
+/// gpui X11 后端一格滚轮 = `ScrollDelta::Lines(3)`；原版 QScrollBar 单步为 1、
+/// 每格滚动 `wheelScrollLines`（默认 3）行，两者一致。触控板的像素增量按
+/// 行高累加，凑满整行才滚动。
+fn wheel_scroll_lines(
+    delta: &gpui_kit::ScrollDelta,
+    cell_height: f32,
+    accum: &mut f32,
+) -> i32 {
+    let dy = match delta {
+        gpui_kit::ScrollDelta::Pixels(point) => point.y.as_f32() / cell_height.max(1.0),
+        // 忽略水平滚动：原版 wheelEvent 只处理垂直方向。
+        gpui_kit::ScrollDelta::Lines(point) => point.y,
+    };
+    if !dy.is_finite() || dy == 0.0 {
+        return 0;
+    }
+    *accum += dy;
+    let lines = accum.trunc() as i32;
+    *accum -= lines as f32;
+    lines
 }
 
 #[cfg(test)]
@@ -1959,5 +2205,86 @@ mod search_tests {
 
         let matches = search_term_matches(&term, dimensions.columns, "gamma", true);
         assert_eq!(matches, vec![found(1, 0, 5)]);
+    }
+}
+
+#[cfg(test)]
+mod cursor_scroll_tests {
+    use super::{
+        BLINK_INTERVAL_MS, blink_phase_visible, cursor_shape_from_setting, sync_term_config_values,
+        wheel_scroll_lines,
+    };
+    use alacritty_terminal::term::Config as TermConfig;
+    use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
+    use gpui_kit::{Point, ScrollDelta, px};
+
+    #[test]
+    fn blink_phase_starts_visible_and_flips_each_half_period() {
+        let half = BLINK_INTERVAL_MS as u128;
+        assert!(blink_phase_visible(0));
+        assert!(blink_phase_visible(half - 1));
+        assert!(!blink_phase_visible(half));
+        assert!(!blink_phase_visible(half * 2 - 1));
+        assert!(blink_phase_visible(half * 2));
+    }
+
+    #[test]
+    fn cursor_shape_setting_maps_all_four_options() {
+        assert_eq!(cursor_shape_from_setting(0), CursorShape::Block);
+        assert_eq!(cursor_shape_from_setting(1), CursorShape::Underline);
+        assert_eq!(cursor_shape_from_setting(2), CursorShape::Beam);
+        // 粗下划线 alacritty 没有对应形状，用 Underline 加粗绘制。
+        assert_eq!(cursor_shape_from_setting(3), CursorShape::Underline);
+        // 越界值回退方块，避免旧配置里的脏值。
+        assert_eq!(cursor_shape_from_setting(9), CursorShape::Block);
+    }
+
+    #[test]
+    fn wheel_notch_scrolls_three_lines_per_notch() {
+        let mut accum = 0.0;
+        // gpui X11 一格滚轮 = Lines(3)，原版每格 3 行。
+        assert_eq!(
+            wheel_scroll_lines(&ScrollDelta::Lines(Point::new(0.0, 3.0)), 20.0, &mut accum),
+            3
+        );
+        assert_eq!(
+            wheel_scroll_lines(&ScrollDelta::Lines(Point::new(0.0, -3.0)), 20.0, &mut accum),
+            -3
+        );
+        // 水平滚动原版忽略。
+        assert_eq!(
+            wheel_scroll_lines(&ScrollDelta::Lines(Point::new(3.0, 0.0)), 20.0, &mut accum),
+            0
+        );
+    }
+
+    #[test]
+    fn pixel_scroll_accumulates_to_whole_lines() {
+        let mut accum = 0.0;
+        let pixel = |h: f32| ScrollDelta::Pixels(Point::new(px(0.), px(h)));
+        // 行高 20：9px 不足半行，两次仍不足一行，第三次凑满 1 行。
+        assert_eq!(wheel_scroll_lines(&pixel(9.0), 20.0, &mut accum), 0);
+        assert_eq!(wheel_scroll_lines(&pixel(9.0), 20.0, &mut accum), 0);
+        assert_eq!(wheel_scroll_lines(&pixel(9.0), 20.0, &mut accum), 1);
+        // 反向滚动把剩余小数抵消回去。
+        assert_eq!(wheel_scroll_lines(&pixel(-20.0), 20.0, &mut accum), 0);
+    }
+
+    #[test]
+    fn changing_settings_requires_term_reconfigure() {
+        let mut config = TermConfig::default();
+        config.scrolling_history = 5000;
+        // 默认块光标 + 不闪烁，与 TermConfig 默认光标样式一致。
+        assert!(!sync_term_config_values(&mut config, 5000, 0, false));
+        assert!(sync_term_config_values(&mut config, 2000, 0, false));
+        assert_eq!(config.scrolling_history, 2000);
+        assert!(sync_term_config_values(&mut config, 2000, 2, false));
+        assert_eq!(
+            config.default_cursor_style,
+            CursorStyle {
+                shape: CursorShape::Beam,
+                blinking: false,
+            }
+        );
     }
 }
