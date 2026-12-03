@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:01:39+08:00",
+  "updated": "2026-12-03T15:07:21+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -19,13 +19,13 @@
       "id": "M1",
       "title": "工程基线与 6.6.0 版本",
       "acceptance": "git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。",
-      "status": "todo"
+      "status": "done"
     },
     {
       "id": "M2",
       "title": "原版配置与数据兼容",
       "acceptance": "用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。",
-      "status": "todo"
+      "status": "active"
     },
     {
       "id": "M3",
@@ -183,7 +183,7 @@
       "id": "T5",
       "title": "清理编译警告并建立 scripts/check.sh 本地门禁",
       "milestone": "M1",
-      "status": "doing",
+      "status": "done",
       "depends": [
         "T1",
         "T3"
@@ -200,10 +200,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": "sess_de11347c-886c-45d2-9322-dde05838064f",
-      "claimed_at": "2026-12-03T15:01:39+08:00",
-      "result": null,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": 0,
+        "tail": "建产物不应被 git 跟踪）\n==> 构建（--offline --locked）\n==> 单元测试（--offline --locked）\n\nrunning 1 test\ntest keys::tests::ctrl_and_arrows ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\ncheck.sh: 全部通过\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s\n     Running unittests src/main.rs (target/debug/deps/deepin_terminal-0dd7a35f4eeb49a0)\n"
+      },
       "created": "2026-12-03T14:43:05+08:00",
       "updated": "2026-12-03T15:01:39+08:00"
     },
