@@ -35,11 +35,10 @@
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T1 初始化 git 仓库、.gitignore 与源码基线提交
-- [x] T2 补齐 README、AGENTS 与功能对照矩阵 docs/parity.md
-- [x] T3 统一版本号到 6.6.0（Cargo/debian/About）
-- [x] T4 补齐 src/*.rs 的 SPDX 许可头与 2026 版权年份
-- [x] T5 清理编译警告并建立 scripts/check.sh 本地门禁
+- [ ] T6 建立原版配置 fixtures 与兼容性测试骨架（进行中）
+- [x] T7 配置解析兼容 DSettings 点号段/斜杠段并保留未知键
+- [ ] T8 server-config.conf INI 分组与自定义命令配置双向兼容
+- [ ] T9 customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。

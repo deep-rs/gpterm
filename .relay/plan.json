@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:11:08+08:00",
+  "updated": "2026-12-03T15:16:50+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -241,7 +241,7 @@
       "id": "T7",
       "title": "配置解析兼容 DSettings 点号段/斜杠段并保留未知键",
       "milestone": "M2",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T6"
       ],
@@ -259,10 +259,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:18+08:00",
       "updated": "2026-12-03T14:43:18+08:00"
     },

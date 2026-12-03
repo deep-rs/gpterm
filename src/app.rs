@@ -770,8 +770,7 @@ impl MainWindow {
             address,
             port,
             user,
-            group: String::new(),
-            private_key: String::new(),
+            ..ServerEntry::default()
         });
         self.servers.save();
         self.selected_server = Some(self.servers.servers.len() - 1);
@@ -784,7 +783,11 @@ impl MainWindow {
         if name.is_empty() || command.is_empty() {
             return;
         }
-        self.commands.commands.push(CommandEntry { name, command });
+        self.commands.commands.push(CommandEntry {
+            name,
+            command,
+            ..CommandEntry::default()
+        });
         self.commands.save();
         self.selected_command = Some(self.commands.commands.len() - 1);
         cx.notify();

@@ -7,9 +7,9 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
@@ -287,7 +287,8 @@ impl Settings {
 }
 
 /// A saved SSH server entry (remote management panel).
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+/// 字段与原版 server-config.conf 的键一一对应，写回时不能丢字段。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerEntry {
     pub name: String,
     pub address: String,
@@ -295,60 +296,248 @@ pub struct ServerEntry {
     pub user: String,
     pub group: String,
     pub private_key: String,
+    pub command: String,
+    pub path: String,
+    pub encoding: String,
+    pub backspace: String,
+    pub delete: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+impl Default for ServerEntry {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            address: String::new(),
+            port: 22,
+            user: String::new(),
+            group: String::new(),
+            private_key: String::new(),
+            command: String::new(),
+            path: String::new(),
+            encoding: "UTF-8".to_string(),
+            backspace: "0".to_string(),
+            delete: "0".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerConfig {
     pub servers: Vec<ServerEntry>,
     pub groups: Vec<String>,
 }
 
 impl ServerConfig {
+    fn path() -> PathBuf {
+        config_dir().join("server-config.conf")
+    }
+
     pub fn load() -> Self {
-        let path = config_dir().join("server-config.conf");
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        Self::load_from(&Self::path())
+    }
+
+    /// 原版格式：QSettings INI 分组，分组名 `userName@address@port@serverName`，
+    /// 键为 userName/address/port/Name/GroupName/Command/Path/Encode/Backspace/Del/PrivateKey。
+    /// 旧版分组可能只有 `userName@address@port` 三段，需兼容。
+    pub fn load_from(path: &Path) -> Self {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let mut servers = Vec::new();
+        let mut groups = BTreeSet::new();
+        for (section, entries) in parse_ini_sections(&text) {
+            let parts: Vec<&str> = section.splitn(4, '@').collect();
+            if parts.len() < 3 {
+                continue;
+            }
+            let mut entry = ServerEntry {
+                user: parts[0].to_string(),
+                address: parts[1].to_string(),
+                port: parts[2].parse().unwrap_or(22),
+                name: parts.get(3).map(|s| s.to_string()).unwrap_or_default(),
+                ..ServerEntry::default()
+            };
+            for (key, value) in entries {
+                match key.as_str() {
+                    "userName" => entry.user = value,
+                    "address" => entry.address = value,
+                    "port" => entry.port = value.parse().unwrap_or(entry.port),
+                    "Name" => entry.name = value,
+                    "GroupName" => entry.group = value,
+                    "Command" => entry.command = value,
+                    "Path" => entry.path = value,
+                    "Encode" => entry.encoding = value,
+                    "Backspace" => entry.backspace = value,
+                    "Del" => entry.delete = value,
+                    "PrivateKey" => entry.private_key = value,
+                    _ => {}
+                }
+            }
+            if !entry.group.is_empty() {
+                groups.insert(entry.group.clone());
+            }
+            servers.push(entry);
+        }
+        Self {
+            servers,
+            groups: groups.into_iter().collect(),
+        }
     }
 
     pub fn save(&self) {
-        if let Ok(text) = toml::to_string_pretty(self) {
-            let path = config_dir().join("server-config.conf");
-            let _ = fs::create_dir_all(path.parent().unwrap());
-            let _ = fs::write(path, text);
+        Self::save_to(self, &Self::path());
+    }
+
+    pub fn save_to(&self, path: &Path) {
+        let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for server in &self.servers {
+            let group = format!(
+                "{}@{}@{}@{}",
+                server.user, server.address, server.port, server.name
+            );
+            let entries = vec![
+                ("Backspace".to_string(), server.backspace.clone()),
+                ("Command".to_string(), server.command.clone()),
+                ("Del".to_string(), server.delete.clone()),
+                ("Encode".to_string(), server.encoding.clone()),
+                ("GroupName".to_string(), server.group.clone()),
+                ("Name".to_string(), server.name.clone()),
+                ("Path".to_string(), server.path.clone()),
+                ("PrivateKey".to_string(), server.private_key.clone()),
+                ("address".to_string(), server.address.clone()),
+                ("port".to_string(), server.port.to_string()),
+                ("userName".to_string(), server.user.clone()),
+            ];
+            sections.insert(group, entries);
         }
+        write_ini_sections(path, &sections);
     }
 }
 
 /// A user-defined command (custom commands panel).
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandEntry {
     pub name: String,
     pub command: String,
+    pub shortcut: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandConfig {
     pub commands: Vec<CommandEntry>,
 }
 
 impl CommandConfig {
+    fn path() -> PathBuf {
+        config_dir().join("command-config.conf")
+    }
+
     pub fn load() -> Self {
-        let path = config_dir().join("command-config.conf");
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        Self::load_from(&Self::path())
+    }
+
+    /// 原版格式：QSettings INI 分组，分组名 = 命令名，键为 Command / Shortcut。
+    pub fn load_from(path: &Path) -> Self {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let mut commands = Vec::new();
+        for (name, entries) in parse_ini_sections(&text) {
+            let mut entry = CommandEntry {
+                name,
+                ..CommandEntry::default()
+            };
+            let mut has_command = false;
+            for (key, value) in entries {
+                match key.as_str() {
+                    "Command" => {
+                        entry.command = value;
+                        has_command = true;
+                    }
+                    "Shortcut" => entry.shortcut = value,
+                    _ => {}
+                }
+            }
+            // 原版跳过缺少 Command 的分组
+            if has_command {
+                commands.push(entry);
+            }
+        }
+        Self { commands }
     }
 
     pub fn save(&self) {
-        if let Ok(text) = toml::to_string_pretty(self) {
-            let path = config_dir().join("command-config.conf");
-            let _ = fs::create_dir_all(path.parent().unwrap());
-            let _ = fs::write(path, text);
+        Self::save_to(self, &Self::path());
+    }
+
+    pub fn save_to(&self, path: &Path) {
+        let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for command in &self.commands {
+            let mut entries = vec![("Command".to_string(), command.command.clone())];
+            if !command.shortcut.is_empty() {
+                entries.push(("Shortcut".to_string(), command.shortcut.clone()));
+            }
+            sections.insert(command.name.clone(), entries);
+        }
+        write_ini_sections(path, &sections);
+    }
+}
+
+/// 原版 SettingIO 用 0x01 转义分组名中的 '/'（BUG58747），读写两侧保持一致。
+const SECTION_SLASH: char = '\u{1}';
+
+fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut sections = Vec::new();
+    let mut current: Option<(String, Vec<(String, String)>)> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some(section) = current.take() {
+                sections.push(section);
+            }
+            current = Some((rest.trim().replace(SECTION_SLASH, "/"), Vec::new()));
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if let Some((_, entries)) = current.as_mut() {
+                let trimmed = value.trim();
+                let value = if trimmed.len() > 1
+                    && trimmed.starts_with('"')
+                    && trimmed.ends_with('"')
+                {
+                    &trimmed[1..trimmed.len() - 1]
+                } else {
+                    trimmed
+                };
+                entries.push((key.trim().to_string(), value.to_string()));
+            }
         }
     }
+    if let Some(section) = current.take() {
+        sections.push(section);
+    }
+    sections
+}
+
+fn write_ini_sections(path: &Path, sections: &BTreeMap<String, Vec<(String, String)>>) {
+    let mut out = String::new();
+    for (index, (section, entries)) in sections.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push('[');
+        out.push_str(&section.replace('/', &SECTION_SLASH.to_string()));
+        out.push_str("]\n");
+        for (key, value) in entries {
+            out.push_str(key);
+            out.push_str(" = ");
+            out.push_str(value);
+            out.push('\n');
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, out);
 }
 
 /// Window geometry persisted across restarts.
@@ -516,5 +705,133 @@ mod config_compat_tests {
         assert_eq!(reloaded.get("basic.interface", "font_size").as_deref(), Some("13"));
         // 原版没有为 font_size 写点号段，我们不凭空新增
         assert!(reloaded.get("basic.interface.font_size", "value").is_none());
+    }
+}
+
+#[cfg(test)]
+mod server_config_tests {
+    //! server-config.conf / command-config.conf 的原版 INI 分组兼容测试。
+
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp");
+        fs::create_dir_all(&dir).expect("创建 target/tmp");
+        let path = dir.join(name);
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    fn sorted_servers(mut config: ServerConfig) -> ServerConfig {
+        config.servers.sort_by(|a, b| {
+            (&a.user, &a.address, a.port, &a.name).cmp(&(&b.user, &b.address, b.port, &b.name))
+        });
+        config
+    }
+
+    #[test]
+    fn server_config_reads_ini_groups() {
+        let config = ServerConfig::load_from(&fixture("server-config.conf"));
+        assert_eq!(config.servers.len(), 3);
+
+        let prod = config
+            .servers
+            .iter()
+            .find(|s| s.name == "生产机")
+            .expect("生产机");
+        assert_eq!(prod.user, "admin");
+        assert_eq!(prod.address, "192.0.2.10");
+        assert_eq!(prod.port, 22);
+        assert_eq!(prod.group, "生产环境");
+        assert_eq!(prod.path, "/home/admin");
+        assert_eq!(prod.private_key, "/home/admin/.ssh/id_rsa");
+        assert_eq!(prod.encoding, "UTF-8");
+
+        let files = config
+            .servers
+            .iter()
+            .find(|s| s.name == "文件服务器")
+            .expect("文件服务器");
+        assert_eq!(files.group, "", "未分组服务器的 GroupName 为空");
+
+        let test = config
+            .servers
+            .iter()
+            .find(|s| s.name == "测试服务器")
+            .expect("测试服务器");
+        assert_eq!(test.port, 2222);
+        assert_eq!(test.command, "top -b -n 1");
+
+        assert_eq!(config.groups.len(), 2);
+        assert!(config.groups.contains(&"生产环境".to_string()));
+        assert!(config.groups.contains(&"测试组".to_string()));
+    }
+
+    #[test]
+    fn server_config_roundtrip_preserves_all_fields() {
+        let original = sorted_servers(ServerConfig::load_from(&fixture("server-config.conf")));
+        let path = scratch("server-roundtrip.conf");
+        original.save_to(&path);
+
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(text.contains("[admin@192.0.2.10@22@生产机]"), "分组名格式应为 userName@address@port@serverName");
+        assert!(text.contains("userName = admin"));
+        assert!(text.contains("Command = top -b -n 1"));
+
+        let reloaded = sorted_servers(ServerConfig::load_from(&path));
+        assert_eq!(reloaded, original, "往返后所有字段必须一致");
+    }
+
+    #[test]
+    fn server_config_reads_legacy_three_part_group() {
+        let path = scratch("server-legacy.conf");
+        fs::write(&path, "[root@legacy.example.com@2200]\nuserName = root\n").expect("写入样本");
+
+        let config = ServerConfig::load_from(&path);
+        assert_eq!(config.servers.len(), 1);
+        assert_eq!(config.servers[0].user, "root");
+        assert_eq!(config.servers[0].address, "legacy.example.com");
+        assert_eq!(config.servers[0].port, 2200);
+        assert_eq!(config.servers[0].name, "", "旧格式没有服务器名字段");
+    }
+
+    #[test]
+    fn server_config_custom_commands_roundtrip() {
+        let original = CommandConfig::load_from(&fixture("command-config.conf"));
+        assert_eq!(original.commands.len(), 3);
+
+        let disk = original
+            .commands
+            .iter()
+            .find(|c| c.name == "查看磁盘空间")
+            .expect("查看磁盘空间");
+        assert_eq!(disk.command, "df -h");
+        assert_eq!(disk.shortcut, "Ctrl+Shift+D");
+
+        let net = original
+            .commands
+            .iter()
+            .find(|c| c.name == "重启网络")
+            .expect("重启网络");
+        assert_eq!(net.shortcut, "");
+
+        let path = scratch("command-roundtrip.conf");
+        original.save_to(&path);
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(text.contains("[查看磁盘空间]"));
+        assert!(text.contains("Command = df -h"));
+
+        let mut reloaded = CommandConfig::load_from(&path);
+        let mut expected = original;
+        reloaded.commands.sort_by(|a, b| a.name.cmp(&b.name));
+        expected.commands.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(reloaded, expected, "往返后命令与快捷键必须一致");
     }
 }
