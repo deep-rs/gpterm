@@ -12,19 +12,20 @@ use crate::terminal::{
     ExitDisposition, ExitPolicy, LaunchOptions, MenuContext, Terminal, TerminalAction,
 };
 use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
+use crate::titles;
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
-    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton, InputDialog,
-    ListView, PushButton, Slider, TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu,
-    TitlebarMenuItem, default_window_buttons, line_edit,
+    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton, ListView,
+    PushButton, Slider, TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem,
+    default_window_buttons, line_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, SharedString, Styled, WeakEntity, Window, div, hsla, px,
+    MouseMoveEvent, Pixels, Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
 use gpui_kit::Focusable;
 use std::rc::Rc;
@@ -46,7 +47,57 @@ enum DialogKind {
     About,
     ThemeMenu,
     Alert(String),
+    /// 关闭前确认（原版 `Utils::showExitConfirmDialog`）：有前台进程在跑时
+    /// 关闭标签/其他标签必须先确认。
+    ConfirmClose {
+        kind: CloseKind,
+        count: usize,
+        tab: usize,
+    },
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseKind {
+    Tab,
+    OtherTabs,
+}
+
+/// 标签条/“插入”按钮弹出的菜单（QMenu 弹层：窗口级遮罩 + 点击位置锚定）。
+#[derive(Clone, Copy)]
+enum PopupKind {
+    /// 标签右键菜单（下标为标签）。
+    Tab(usize),
+    /// 重命名对话框的“插入”菜单（0 普通格式 / 1 远程格式）。
+    Insert(usize),
+}
+
+#[derive(Clone, Copy)]
+struct PopupMenuState {
+    kind: PopupKind,
+    position: Point<Pixels>,
+    /// 每次打开自增：菜单元素 id 随打开次数变化，避免上次的悬停状态残留。
+    seq: usize,
+}
+
+/// “插入”菜单的占位符条目：（文案，插入的占位符）。
+/// 文案与 `translations/deepin-terminal_zh_CN.ts` 中 tabrenamewidget.cpp 一致。
+const NORMAL_INSERT_ITEMS: [(&str, &str); 7] = [
+    ("程序名：%n", "%n"),
+    ("当前目录（短）：%d", "%d"),
+    ("当前目录（长）：%D", "%D"),
+    ("会话编号：%#", "%#"),
+    ("用户名：%u", "%u"),
+    ("本地主机：%h", "%h"),
+    ("shell设定的窗口标题：%w", "%w"),
+];
+
+const REMOTE_INSERT_ITEMS: [(&str, &str); 5] = [
+    ("用户名：%u", "%u"),
+    ("用户名@：%U", "%U"),
+    ("远程主机：%h", "%h"),
+    ("会话编号：%#", "%#"),
+    ("shell设定的窗口标题：%w", "%w"),
+];
 
 struct SplitNode {
     pane_id: usize,
@@ -255,10 +306,15 @@ pub struct MainWindow {
     drag_pending: bool,
     menu_open: bool,
     dialog: Option<DialogKind>,
+    /// 标签右键菜单 / 重命名“插入”菜单（同一时刻最多一个）。
+    popup_menu: Option<PopupMenuState>,
+    popup_seq: usize,
     search_open: bool,
     search_input: Entity<InputState>,
     search_case_sensitive: bool,
-    rename_input: Entity<InputState>,
+    /// 重命名对话框的两个格式输入（原版 TabRenameDlg 普通/远程两行）。
+    rename_normal: Entity<InputState>,
+    rename_remote: Entity<InputState>,
     inputs: Inputs,
     servers: ServerConfig,
     commands: CommandConfig,
@@ -277,8 +333,21 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(
         cli: &Cli,
+        settings: Settings,
+        scheme: ColorScheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_tabs(cli, settings, scheme, Vec::new(), window, cx)
+    }
+
+    /// 新建窗口；`initial_tabs` 非空时接管这些标签（标签拖出成新窗口，
+    /// 原版 `MainWindow` + `addTabWithTermPage` 复用同一个 `TermWidgetPage`）。
+    fn new_with_tabs(
+        cli: &Cli,
         mut settings: Settings,
         scheme: ColorScheme,
+        initial_tabs: Vec<TabState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -335,7 +404,8 @@ impl MainWindow {
             command_text: make_input("", "命令", window, cx),
         };
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
-        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("新标题"));
+        let rename_normal = cx.new(|cx| InputState::new(window, cx).placeholder("%n:%d"));
+        let rename_remote = cx.new(|cx| InputState::new(window, cx).placeholder("%U%h"));
         let search = search_input.clone();
         // 注意：订阅回调的第一个参数就是 MainWindow 的可变借用。
         // 这里不能再 `weak.update(...)` 原地更新自己，否则 GPUI 会报
@@ -384,11 +454,14 @@ impl MainWindow {
             drag_pending: false,
             menu_open: false,
             dialog: None,
+            popup_menu: None,
+            popup_seq: 0,
             search_open: false,
             search_input,
             // 原版搜索固定区分大小写（`Qt::CaseSensitive`），默认勾选保持一致。
             search_case_sensitive: true,
-            rename_input,
+            rename_normal,
+            rename_remote,
             inputs,
             servers: ServerConfig::load(),
             commands: CommandConfig::load(),
@@ -413,8 +486,48 @@ impl MainWindow {
             exit_policy: ExitPolicy::new(cli.keep_open),
             remote: false,
         };
-        this.new_tab_with(launch, window, cx);
+        if initial_tabs.is_empty() {
+            this.new_tab_with(launch, window, cx);
+        } else {
+            this.adopt_tabs(initial_tabs, cx);
+        }
         this
+    }
+
+    /// 接管从其他窗口拖出的标签：终端实体本身可跨窗口复用（GPUI 实体是
+    /// 应用级的），但动作/退出回调与右键菜单上下文要改指本窗口。
+    fn adopt_tabs(&mut self, tabs: Vec<TabState>, cx: &mut Context<Self>) {
+        let mut pane_terminals = Vec::new();
+        let mut next_pane_id = 1;
+        for tab in &tabs {
+            let mut terminals = Vec::new();
+            tab.root.collect_terminals(&mut terminals);
+            for terminal in terminals {
+                let pane_id = terminal.read(cx).pane_id;
+                next_pane_id = next_pane_id.max(pane_id + 1);
+                pane_terminals.push((pane_id, terminal));
+            }
+        }
+        self.tabs = tabs;
+        self.active_tab = 0;
+        self.next_pane_id = next_pane_id;
+        for (pane_id, terminal) in pane_terminals {
+            self.menu_contexts
+                .insert(pane_id, terminal.read(cx).menu_context_handle());
+            let weak: WeakEntity<Self> = cx.weak_entity();
+            let exit_weak = weak.clone();
+            terminal.update(cx, |term, _| {
+                term.set_action_handler(Rc::new(move |action, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.handle_terminal_action(action, window, cx));
+                }));
+                term.set_exit_handler(Rc::new(move |pane_id, exit_code, cx| {
+                    let _ = exit_weak.update(cx, |this, cx| {
+                        this.handle_child_exit(pane_id, exit_code, cx)
+                    });
+                }));
+            });
+        }
+        self.sync_tab_state(cx);
     }
 
     fn active_terminal(&self) -> Option<Entity<Terminal>> {
@@ -534,10 +647,180 @@ impl MainWindow {
         self.close_window_if_empty(cx);
     }
 
+    /// 标签条拖动重排（原版 `tabMoved` + `m_tabIdentifierList.swap`）。
+    fn reorder_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to.min(self.tabs.len()), tab);
+        // 选中项跟随原标签（与 dtk-gpui `remap_index` 同一规则）。
+        self.active_tab = dtk_gpui::widgets::remap_index(self.active_tab, from, to);
+        self.sync_tab_state(cx);
+        cx.notify();
+    }
+
+    /// 标签拖出成新窗口（原版 `handleTabReleased → createWindowFromTermPage`）：
+    /// 新窗口接管该标签的页面，原窗口移除标签；原窗口没有标签时关闭，
+    /// 且不保存被拖走窗口的尺寸（原版 `m_IfUseLastSize = false`，bug#55552）。
+    fn detach_tab(
+        &mut self,
+        index: usize,
+        drop_position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        if index < self.active_tab {
+            self.active_tab -= 1;
+        } else if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len().saturating_sub(1);
+        }
+        // 原版 `calculateDragDropWindowPosition`：新窗口落在鼠标释放处。
+        let origin = window.bounds().origin + drop_position;
+        let settings = self.settings.clone();
+        let scheme = self.scheme.clone();
+        let cli = Cli::default();
+        let result = cx.open_window(
+            crate::window_options_at(&settings, origin),
+            move |window, cx| {
+                cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], window, cx))
+            },
+        );
+        match result {
+            Ok(handle) => {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            Err(_) => self_alert(self, "无法打开新窗口", cx),
+        }
+        self.sync_tab_state(cx);
+        cx.notify();
+        self.close_window_if_empty_keep_size(cx);
+    }
+
+    /// 关闭标签前的运行进程确认（原版 `MainWindow::closeTab` 的
+    /// `showExitConfirmDialog(CloseType_Tab, ...)`）。
+    fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let count = running_terminal_count(&self.tabs[index], cx);
+        if count > 0 {
+            self.dialog = Some(DialogKind::ConfirmClose {
+                kind: CloseKind::Tab,
+                count,
+                tab: index,
+            });
+            cx.notify();
+        } else {
+            self.close_tab(index, cx);
+        }
+    }
+
+    /// “关闭其他标签页”（原版 `MainWindow::closeOtherTab`）：先统计其他标签
+    /// 里前台进程总数，只提示一次；确认后逐一关闭并回到原标签。
+    fn request_close_other_tabs(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let count: usize = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, tab)| running_terminal_count(tab, cx))
+            .sum();
+        if count > 0 {
+            self.dialog = Some(DialogKind::ConfirmClose {
+                kind: CloseKind::OtherTabs,
+                count,
+                tab: index,
+            });
+            cx.notify();
+        } else {
+            self.close_other_tabs(index, cx);
+        }
+    }
+
+    fn close_other_tabs(&mut self, keep: usize, cx: &mut Context<Self>) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        let mut kept = None;
+        for (index, tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
+            if index == keep {
+                kept = Some(tab);
+                continue;
+            }
+            let mut terminals = Vec::new();
+            tab.root.collect_terminals(&mut terminals);
+            for terminal in terminals {
+                terminal.update(cx, |term, _| term.kill());
+            }
+        }
+        if let Some(tab) = kept {
+            self.tabs = vec![tab];
+            self.active_tab = 0;
+        }
+        self.sync_tab_state(cx);
+        cx.notify();
+        self.close_window_if_empty(cx);
+    }
+
+    /// 打开重命名对话框（原版 `TermWidgetPage::showRenameTitleDialog`）：
+    /// 输入框从当前终端已生效的格式填充，远程会话聚焦远程格式行并全选。
+    fn open_rename_dialog(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let terminal = tab.active_terminal();
+        let (normal, remote, is_remote) = {
+            let term = terminal.read(cx);
+            (
+                term.tab_title_format(&self.settings),
+                term.remote_tab_title_format(&self.settings),
+                term.is_remote(),
+            )
+        };
+        self.rename_normal
+            .update(cx, |state, cx| state.set_value(normal, window, cx));
+        self.rename_remote
+            .update(cx, |state, cx| state.set_value(remote, window, cx));
+        self.popup_menu = None;
+        self.dialog = Some(DialogKind::RenameTab(index));
+        cx.notify();
+        let input = if is_remote {
+            self.rename_remote.clone()
+        } else {
+            self.rename_normal.clone()
+        };
+        cx.focus_view(&input, window);
+        input.update(cx, |state, cx| state.select_all(window, cx));
+    }
+
     /// 最后一个标签页移除后关闭窗口（原版 `closeTab` 末尾的 `close()`）。
     /// 事件回调执行时窗口正被借用（`update_window` 会拿不到窗口），因此用
     /// `defer` 排到本次更新之后再关；GPUI 在最后一个窗口移除后自动退出。
     fn close_window_if_empty(&mut self, cx: &mut Context<Self>) {
+        self.close_window_if_empty_impl(true, cx);
+    }
+
+    /// 拖出标签后原窗口若已空则关闭，但不保存几何（原版
+    /// `removeTermWidgetPage` 里 `m_IfUseLastSize = false`，bug#55552：
+    /// 拖动标签过程中销毁窗口时不能把临时尺寸写进 wininfo）。
+    fn close_window_if_empty_keep_size(&mut self, cx: &mut Context<Self>) {
+        self.close_window_if_empty_impl(false, cx);
+    }
+
+    fn close_window_if_empty_impl(&mut self, save_geometry: bool, cx: &mut Context<Self>) {
         if !self.tabs.is_empty() {
             return;
         }
@@ -545,7 +828,9 @@ impl MainWindow {
         let restore_bounds = self.restore_bounds;
         cx.defer(move |cx| {
             let _ = cx.update_window(handle, move |_, window, _| {
-                save_window_state(restore_bounds.unwrap_or_else(|| window.bounds()));
+                if save_geometry {
+                    save_window_state(restore_bounds.unwrap_or_else(|| window.bounds()));
+                }
                 window.remove_window();
             });
         });
@@ -641,13 +926,16 @@ impl MainWindow {
         let mut changed = false;
         for tab in &mut self.tabs {
             let terminal = tab.active_terminal();
-            let title = terminal.read(cx).display_title();
-            let format = if terminal.read(cx).command.is_some() {
-                self.settings.remote_tab_title_format.clone()
-            } else {
-                self.settings.tab_title_format.clone()
+            let (format, args) = {
+                let term = terminal.read(cx);
+                let format = if term.is_remote() {
+                    term.remote_tab_title_format(&self.settings)
+                } else {
+                    term.tab_title_format(&self.settings)
+                };
+                (format, term.title_args())
             };
-            let expanded = expand_title(&format, &title, &terminal.read(cx).working_directory());
+            let expanded = titles::expand(&format, &args);
             if expanded != tab.title {
                 tab.title = expanded;
                 changed = true;
@@ -898,14 +1186,7 @@ impl MainWindow {
                 cx.notify();
             }
             TerminalAction::RenameTab => {
-                if let Some(tab) = self.tabs.get(self.active_tab) {
-                    let title = tab.title.clone();
-                    self.rename_input.update(cx, |state, cx| {
-                        state.set_value(title, window, cx);
-                    });
-                }
-                self.dialog = Some(DialogKind::RenameTab(self.active_tab));
-                cx.notify();
+                self.open_rename_dialog(self.active_tab, window, cx);
             }
             TerminalAction::OpenFind => {
                 self.search_open = true;
@@ -1476,6 +1757,223 @@ impl MainWindow {
         self.modal(cx, "help-dialog", body).into_any_element()
     }
 
+    /// 原版 `TabRenameDlg`：普通/远程两行“标题格式 + 插入”，取消/确定。
+    /// 卡片沿用本仓设置对话框的样式（DDialog 外观统一随 M5 的 DSettings 细化）。
+    fn render_rename_dialog(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let normal = self.rename_normal.clone();
+        let remote = self.rename_remote.clone();
+        let confirm_weak = cx.weak_entity();
+        let normal_input = normal.clone();
+        let remote_input = remote.clone();
+        let normal_insert_weak = cx.weak_entity();
+        let remote_insert_weak = cx.weak_entity();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(18.))
+            .w(px(459.))
+            .child(div().text_xl().child("重命名标题"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(120.)).child("标签标题格式"))
+                    .child(dialog_field(&normal, 172., cx))
+                    .child(
+                        PushButton::new("rename-insert-normal", "插入").on_click(
+                            move |event: &gpui_kit::ClickEvent, _, cx| {
+                                let position = click_event_position(event);
+                                let _ = normal_insert_weak.update(cx, |this, cx| {
+                                    this.open_popup(PopupKind::Insert(0), position, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(120.)).child("远程标签标题格式"))
+                    .child(dialog_field(&remote, 172., cx))
+                    .child(
+                        PushButton::new("rename-insert-remote", "插入").on_click(
+                            move |event: &gpui_kit::ClickEvent, _, cx| {
+                                let position = click_event_position(event);
+                                let _ = remote_insert_weak.update(cx, |this, cx| {
+                                    this.open_popup(PopupKind::Insert(1), position, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .mt(px(10.))
+                    .child(
+                        PushButton::new("rename-cancel", "取消").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                this.popup_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(PushButton::suggest("rename-confirm", "确定").on_click(
+                        move |_, window, cx| {
+                            let normal = normal_input.read(cx).value().to_string();
+                            let remote = remote_input.read(cx).value().to_string();
+                            let _ = confirm_weak.update(cx, |this, cx| {
+                                if let Some(tab) = this.tabs.get(index) {
+                                    let terminal = tab.active_terminal();
+                                    terminal.update(cx, |term, cx| {
+                                        term.rename_tab_format(normal, remote, cx)
+                                    });
+                                }
+                                this.dialog = None;
+                                this.popup_menu = None;
+                                cx.notify();
+                            });
+                            let _ = window;
+                        },
+                    )),
+            );
+        self.modal(cx, "rename-dialog", body).into_any_element()
+    }
+
+    fn open_popup(
+        &mut self,
+        kind: PopupKind,
+        position: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.popup_seq += 1;
+        self.popup_menu = Some(PopupMenuState {
+            kind,
+            position: position.unwrap_or_default(),
+            seq: self.popup_seq,
+        });
+        cx.notify();
+    }
+
+    /// 标签右键菜单与重命名“插入”菜单共用窗口级弹层（QMenu 语义：点击外部关闭）。
+    fn render_popup_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(popup) = self.popup_menu else {
+            return div().into_any_element();
+        };
+        let popup_kind = popup.kind;
+        let id = match popup.kind {
+            PopupKind::Tab(index) => format!("tab-menu-{index}-{}", popup.seq),
+            PopupKind::Insert(which) => format!("rename-insert-menu-{which}-{}", popup.seq),
+        };
+        let close_weak = cx.weak_entity();
+        let close_weak_right = close_weak.clone();
+        let item_weak = cx.weak_entity();
+        let items: Vec<TitlebarMenuItem> = match popup.kind {
+            PopupKind::Tab(_) => vec![
+                TitlebarMenuItem::new("关闭标签页").action(0),
+                TitlebarMenuItem::new("关闭其他标签页")
+                    .action(1)
+                    .disabled(self.tabs.len() < 2),
+                TitlebarMenuItem::new("重命名标题").action(2),
+            ],
+            PopupKind::Insert(0) => NORMAL_INSERT_ITEMS
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
+                .collect(),
+            PopupKind::Insert(_) => REMOTE_INSERT_ITEMS
+                .iter()
+                .enumerate()
+                .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
+                .collect(),
+        };
+        let width = dtk_gpui::widgets::menu_width_for_items(
+            items.iter().map(|item| (item.label().as_ref(), false)),
+            crate::terminal::approximate_text_width,
+        ) as f32;
+        let height = dtk_gpui::widgets::menu_height_for(items.len(), 0) as f32;
+        let viewport = window.viewport_size();
+        let max_x = (viewport.width.as_f32() - width).max(0.0);
+        let max_y = (viewport.height.as_f32() - height).max(0.0);
+        let x = popup.position.x.as_f32().clamp(0.0, max_x);
+        let y = popup.position.y.as_f32().clamp(0.0, max_y);
+        let normal = self.rename_normal.clone();
+        let remote = self.rename_remote.clone();
+        let menu = TitlebarMenu::new(id)
+            .items(items)
+            .on_item(move |action, window, cx| {
+                let _ = item_weak.update(cx, |this, cx| {
+                    this.popup_menu = None;
+                    match popup_kind {
+                        PopupKind::Tab(index) => match action {
+                            0 => this.request_close_tab(index, cx),
+                            1 => this.request_close_other_tabs(index, cx),
+                            _ => this.open_rename_dialog(index, window, cx),
+                        },
+                        PopupKind::Insert(0) => {
+                            if let Some((_, token)) = NORMAL_INSERT_ITEMS.get(action) {
+                                let token = token.to_string();
+                                normal.update(cx, |state, cx| {
+                                    state.insert(token, window, cx);
+                                });
+                                cx.focus_view(&normal, window);
+                            }
+                            cx.notify();
+                        }
+                        PopupKind::Insert(_) => {
+                            if let Some((_, token)) = REMOTE_INSERT_ITEMS.get(action) {
+                                let token = token.to_string();
+                                remote.update(cx, |state, cx| {
+                                    state.insert(token, window, cx);
+                                });
+                                cx.focus_view(&remote, window);
+                            }
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .into_any_element();
+        div()
+            .id("popup-menu-scrim")
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .right(px(0.))
+            .bottom(px(0.))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = close_weak.update(cx, |this, cx| {
+                    this.popup_menu = None;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                let _ = close_weak_right.update(cx, |this, cx| {
+                    this.popup_menu = None;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(menu),
+            )
+            .into_any_element()
+    }
+
     fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match self.dialog.as_ref() {
             None => div().into_any_element(),
@@ -1534,45 +2032,53 @@ impl MainWindow {
                     }))
                     .into_any_element()
             }
-            Some(DialogKind::RenameTab(index)) => {
-                let index = *index;
-                let input = self.rename_input.clone();
-                let weak = cx.weak_entity();
-                let accept_weak = weak.clone();
-                let accept_input = input.clone();
-                InputDialog::new("rename-dialog", input)
-                    .title("重命名")
-                    .message("请输入新的标签页标题")
-                    .on_accept(move |_, _, cx| {
-                        let value = accept_input.read(cx).value().to_string();
-                        let _ = accept_weak.update(cx, |this, cx| {
-                            if let Some(tab) = this.tabs.get_mut(index) {
-                                tab.title = value;
-                            }
-                            this.dialog = None;
-                            this.sync_tab_state(cx);
-                            cx.notify();
-                        });
-                    })
-                    .on_cancel(move |_, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
+            Some(DialogKind::RenameTab(index)) => self.render_rename_dialog(*index, cx),
+            Some(DialogKind::ConfirmClose { kind, count, tab }) => {
+                let kind = *kind;
+                let count = *count;
+                let tab = *tab;
+                let (title, message) = close_confirm_text(kind, count);
+                let confirm_weak = cx.weak_entity();
+                let dialog = Dialog::new("confirm-close-dialog")
+                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)))
+                    .title(title)
+                    .message(message)
+                    .button(DialogButton::new("confirm-close-cancel", "取消").on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.dialog = None;
                             cx.notify();
-                        });
-                    })
+                        }),
+                    ))
+                    .button(DialogButton::warning("confirm-close-ok", "关闭").on_click(
+                        move |_, _, cx| {
+                            let _ = confirm_weak.update(cx, |this, cx| {
+                                this.dialog = None;
+                                this.popup_menu = None;
+                                match kind {
+                                    CloseKind::Tab => this.close_tab(tab, cx),
+                                    CloseKind::OtherTabs => this.close_other_tabs(tab, cx),
+                                }
+                            });
+                        },
+                    ))
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }));
+                self.modal(cx, "confirm-close-layer", dialog)
                     .into_any_element()
             }
             Some(DialogKind::Alert(message)) => {
                 let message = message.clone();
-                Dialog::new("alert-dialog")
+                let dialog = Dialog::new("alert-dialog")
                     .title("提示")
                     .message(message)
                     .button(DialogButton::new("alert-ok", "确定"))
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    }));
+                self.modal(cx, "alert-layer", dialog).into_any_element()
             }
         }
     }
@@ -1680,20 +2186,32 @@ fn term_handle(this: &MainWindow) -> Entity<Terminal> {
     this.active_terminal().expect("no active terminal")
 }
 
-fn expand_title(format: &str, title: &str, cwd: &str) -> String {
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let host = std::fs::read_to_string("/etc/hostname")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "localhost".to_string());
-    let dir = std::path::Path::new(cwd)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| cwd.to_string());
-    format
-        .replace("%w", &dir)
-        .replace("%U", &user)
-        .replace("%h", &host)
-        .replace("%t", title)
+/// 一个标签页里还有前台进程在跑的终端数（原版 `runningTerminalCount`）。
+fn running_terminal_count(tab: &TabState, cx: &App) -> usize {
+    let mut terminals = Vec::new();
+    tab.root.collect_terminals(&mut terminals);
+    terminals
+        .iter()
+        .filter(|terminal| terminal.read(cx).has_running_process())
+        .count()
+}
+
+/// 原版 `Utils::getExitDialogText` 的终端分支文案（zh_CN）：
+/// 单进程与多进程的译文相同，只是源串不同。
+fn close_confirm_text(_kind: CloseKind, count: usize) -> (&'static str, String) {
+    (
+        "关闭此终端？",
+        format!("该终端中仍然有{count}个进程在运行，关闭终端将杀死进程。"),
+    )
+}
+
+/// 点击事件里的窗口坐标（键盘触发没有位置，用默认值）。
+fn click_event_position(event: &gpui_kit::ClickEvent) -> Option<Point<Pixels>> {
+    match event {
+        gpui_kit::ClickEvent::Mouse(mouse) => Some(mouse.down.position),
+        gpui_kit::ClickEvent::Touch(touch) => Some(touch.position),
+        gpui_kit::ClickEvent::Keyboard(_) => None,
+    }
 }
 
 impl Render for MainWindow {
@@ -1716,7 +2234,11 @@ impl Render for MainWindow {
         let screen_filled = dtk_gpui::widgets::window_is_screen_filled(window, cx);
         let mode = cx.dtk_theme().size_mode();
         let tb_h = dtk_gpui::widgets::titlebar_height_for(mode);
-        let tab_h = if matches!(mode, SizeMode::Compact) { 24.0 } else { 36.0 };
+        // dtk-gpui DTabBar 的规格高度：普通 40 / 紧凑 32（见
+        // widgets::tabbar::TAB_BAR_HEIGHT 与 sizemode::tab_bar_height）。
+        // 原版固定 36/24，但组件内部命中/绘制矩形按自身高度计算，槽位
+        // 矮于组件会把标签底部裁掉；高度差已记录在 M4 决策里。
+        let tab_h = if matches!(mode, SizeMode::Compact) { 32.0 } else { 40.0 };
         let weak = cx.weak_entity();
         self.refresh_titles(cx);
         let active_title = self
@@ -1728,7 +2250,11 @@ impl Render for MainWindow {
         let tab_weak = weak.clone();
         let tabbar = TabBar::new("main-tabbar", &self.tab_state)
             .closable(true)
+            .movable(true)
             .add_button(true)
+            // 原版 TabBar 构造里的标签宽度上下限。
+            .min_tab_width(dtk_gpui::widgets::TAB_ITEM_MIN_WIDTH)
+            .max_tab_width(dtk_gpui::widgets::TAB_ITEM_MAX_WIDTH)
             .on_change(move |index, _, cx| {
                 let _ = tab_weak.update(cx, |this, cx| {
                     this.active_tab = *index;
@@ -1739,13 +2265,35 @@ impl Render for MainWindow {
             .on_close({
                 let weak = weak.clone();
                 move |index, _, cx| {
-                    let _ = weak.update(cx, |this, cx| this.close_tab(*index, cx));
+                    let _ = weak.update(cx, |this, cx| this.request_close_tab(*index, cx));
                 }
             })
             .on_add({
                 let weak = weak.clone();
                 move |window, cx| {
                     let _ = weak.update(cx, |this, cx| this.new_tab(window, cx));
+                }
+            })
+            .on_reorder({
+                let weak = weak.clone();
+                move |from, to, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.reorder_tab(*from, *to, cx));
+                }
+            })
+            .on_context_menu({
+                let weak = weak.clone();
+                move |index, position, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_popup(PopupKind::Tab(*index), Some(*position), cx);
+                    });
+                }
+            })
+            .on_drag_out({
+                let weak = weak.clone();
+                move |index, position, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.detach_tab(*index, *position, window, cx);
+                    });
                 }
             });
         let titlebar = Titlebar::new("main-titlebar")
@@ -1756,7 +2304,12 @@ impl Render for MainWindow {
                 cx,
             ))
             .title(active_title)
-            .center(600.0, div().h(px(tab_h)).overflow_hidden().child(tabbar))
+            // 中央槽必须显式 w_full：TabBar 根节点是 w_full，父容器宽度
+            // auto 时解析为 0（曾导致整个标签条不可见）。
+            .center(
+                600.0,
+                div().w_full().h(px(tab_h)).overflow_hidden().child(tabbar),
+            )
             .buttons(default_window_buttons(true))
             .maximized(self.maximized)
             .separator_visible(true)
@@ -1853,7 +2406,26 @@ impl Render for MainWindow {
             // The listener lives on the window root, not just the titlebar,
             // so a fast drag that immediately leaves the titlebar still
             // reaches the compositor move loop.
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                // 标签拖出：标签条自身离开 hover 后收不到 move，由窗口根节点
+                // 继续喂给 TabBarState，释放时才知道要拖出成新窗口。
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let mode = cx.dtk_theme().size_mode();
+                    let state = this.tab_state.clone();
+                    state.update(cx, |state, cx| {
+                        if state.window_drag_update(
+                            event.position.x.as_f32(),
+                            event.position.y.as_f32(),
+                            cx,
+                            window,
+                            true,
+                            true,
+                            mode,
+                        ) {
+                            cx.notify();
+                        }
+                    });
+                }
                 if this.drag_pending && event.pressed_button == Some(MouseButton::Left) {
                     this.drag_pending = false;
                     window.start_window_move();
@@ -1916,6 +2488,9 @@ impl Render for MainWindow {
             );
         }
         root = root.child(self.render_dialog(window, cx));
+        if self.popup_menu.is_some() {
+            root = root.child(self.render_popup_menu(window, cx));
+        }
         // 顶窗圆角：有合成器时按系统圆角裁切整窗（无合成器 live_window_radius
         // 为 0），与 DTK DXcb 的 windowRadius 行为一致。
         if window_radius > 0.0 && !screen_filled {

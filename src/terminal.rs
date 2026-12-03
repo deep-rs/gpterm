@@ -30,6 +30,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ use crate::config::Settings;
 use crate::fonts;
 use crate::keys::{self, Modifiers as KeyModifiers};
 use crate::theme::{self, ColorScheme};
+use crate::titles::{self, TitleArgs};
 
 /// Commands the terminal asks its containing window to perform.
 #[derive(Clone, Debug)]
@@ -567,7 +569,7 @@ fn url_encode_query(text: &str) -> String {
 
 /// 菜单宽度估算：只用于贴边翻转定位，精确宽度由 `TitlebarMenu` 自己测量。
 /// 中文按 16px、ASCII 按 8px（菜单字号 16）。
-fn approximate_text_width(text: &str) -> f64 {
+pub(crate) fn approximate_text_width(text: &str) -> f64 {
     text.chars()
         .map(|c| if c.is_ascii() { 8.0 } else { 16.0 })
         .sum()
@@ -812,7 +814,6 @@ pub struct Terminal {
     pub pane_id: usize,
     pub title: String,
     pub initial_title: Option<String>,
-    pub command: Option<Vec<String>>,
     pub workdir: Option<String>,
     focus_handle: FocusHandle,
     bounds: Bounds<Pixels>,
@@ -855,7 +856,20 @@ pub struct Terminal {
     menu_context: Rc<std::cell::Cell<MenuContext>>,
     /// 远程管理面板发起的会话（原版 `isConnectRemote()`）。
     remote: bool,
+    /// 原版 `initTabTitle` 的全局会话编号（`%#`）：每个终端创建时自增。
+    pub session_number: u32,
+    /// 标签重命名后的本终端格式（原版 `renameTabFormat` 的 `isGlobal=false`）。
+    /// `None` 表示跟随设置里的全局格式。
+    custom_tab_title_format: Option<String>,
+    custom_remote_tab_title_format: Option<String>,
     action_handler: Option<ActionHandler>,
+}
+
+/// 全局会话编号：原版 `static ushort sessionNumber`，跨窗口/分屏递增。
+static SESSION_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+fn next_session_number() -> u32 {
+    SESSION_COUNTER.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl Terminal {
@@ -987,7 +1001,6 @@ impl Terminal {
             pane_id,
             title: title.clone().unwrap_or_default(),
             initial_title: title,
-            command,
             workdir,
             focus_handle: cx.focus_handle(),
             bounds: Bounds {
@@ -1014,6 +1027,9 @@ impl Terminal {
             context_menu_seq: 0,
             menu_context: Rc::new(std::cell::Cell::new(MenuContext::default())),
             remote,
+            session_number: next_session_number(),
+            custom_tab_title_format: None,
+            custom_remote_tab_title_format: None,
             action_handler: None,
         };
         let mut this = this;
@@ -1360,6 +1376,103 @@ impl Terminal {
         self.workdir
             .clone()
             .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// 原版 `QTermWidget::hasRunningProcess()`：前台进程组与 shell 不同，
+    /// 即终端里还有命令在跑（关闭标签/窗口前的确认依据）。
+    pub fn has_running_process(&self) -> bool {
+        let Some(foreground) = self.foreground_pid() else {
+            return false;
+        };
+        match self.child.as_ref().and_then(|child| child.process_id()) {
+            Some(shell) => foreground != shell as i32,
+            None => false,
+        }
+    }
+
+    /// 前台进程组组长（`tcgetpgrp`，原版 `Pty::foregroundProcessGroup`）。
+    fn foreground_pid(&self) -> Option<i32> {
+        self.master.process_group_leader()
+    }
+
+    /// 标签标题参数（原版 `m_tabArgs` / `m_remoteTabArgs`）。
+    ///
+    /// 目录与程序名取前台进程：原版 `Session::getProcessInfo()` 在前台进程
+    /// 活跃时用前台进程、否则退回 shell 进程；`tcgetpgrp` 在提示符下就是
+    /// shell 自己，天然覆盖两种情况。
+    pub fn title_args(&self) -> TitleArgs {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let dir = self.title_directory();
+        let program = self
+            .foreground_pid()
+            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_default();
+        let shell_title = self
+            .initial_title
+            .clone()
+            .filter(|title| !title.is_empty())
+            .or_else(|| (!self.title.is_empty()).then(|| self.title.clone()))
+            .unwrap_or_default();
+        TitleArgs {
+            program,
+            dir_short: titles::short_dir(&dir, &home),
+            dir_long: titles::long_dir(&dir, &home),
+            session: self.session_number,
+            user: whoami(),
+            host: hostname(),
+            shell_title,
+        }
+    }
+
+    /// 标题里的当前目录：前台进程的 cwd，取不到时退回 shell 的 cwd。
+    fn title_directory(&self) -> String {
+        for pid in [
+            self.foreground_pid(),
+            self.child.as_ref().and_then(|child| child.process_id()).map(|pid| pid as i32),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                return path.to_string_lossy().to_string();
+            }
+        }
+        self.workdir
+            .clone()
+            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+    }
+
+    /// 当前生效的标签格式：重命名过的终端优先用本终端格式（原版
+    /// `m_tabFormat.currentTabFormat`），否则跟随设置。
+    pub fn tab_title_format(&self, settings: &Settings) -> String {
+        self.custom_tab_title_format
+            .clone()
+            .unwrap_or_else(|| settings.tab_title_format.clone())
+    }
+
+    pub fn remote_tab_title_format(&self, settings: &Settings) -> String {
+        self.custom_remote_tab_title_format
+            .clone()
+            .unwrap_or_else(|| settings.remote_tab_title_format.clone())
+    }
+
+    /// 原版 `TermWidget::renameTabFormat`：只作用于当前终端（isGlobal=false），
+    /// 之后全局设置变化不再覆盖它。
+    pub fn rename_tab_format(
+        &mut self,
+        tab_format: String,
+        remote_tab_format: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.custom_tab_title_format = Some(tab_format);
+        self.custom_remote_tab_title_format = Some(remote_tab_format);
+        cx.notify();
     }
 
     /// 进程退出状态，由 M3 的“退出后自动关闭/提示”逻辑消费。

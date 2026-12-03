@@ -9,6 +9,7 @@ mod icons;
 mod keys;
 mod terminal;
 mod theme;
+mod titles;
 
 use crate::config::{Settings, WindowState};
 use gpui_kit::prelude::*;
@@ -26,6 +27,26 @@ pub(crate) fn window_options(settings: &Settings) -> WindowOptions {
 /// the WM place a fresh process, so offset our in-process window similarly.
 pub(crate) fn window_options_with_offset(settings: &Settings, dx: f32, dy: f32) -> WindowOptions {
     let state = WindowState::load();
+    let origin = match (state.x, state.y) {
+        (Some(x), Some(y)) => gpui_kit::Point::new(px((x as f32) + dx), px((y as f32) + dy)),
+        _ => gpui_kit::Point::new(px(dx), px(dy)),
+    };
+    window_options_at_origin(settings, origin)
+}
+
+/// 指定窗口原点（标签拖出释放处，原版 `calculateDragDropWindowPosition`）。
+pub(crate) fn window_options_at(
+    settings: &Settings,
+    origin: gpui_kit::Point<gpui_kit::Pixels>,
+) -> WindowOptions {
+    window_options_at_origin(settings, origin)
+}
+
+fn window_options_at_origin(
+    settings: &Settings,
+    origin: gpui_kit::Point<gpui_kit::Pixels>,
+) -> WindowOptions {
+    let state = WindowState::load();
     // 有合成器时窗口表面保持 ARGB：顶窗四角由根容器圆角裁切透出桌面。
     // 不透明度 < 100 时终端区域还要靠这层 alpha 混合，模糊由窗管协议处理。
     let surface_transparent = dtk_gpui::widgets::window_effects::has_composite();
@@ -41,10 +62,6 @@ pub(crate) fn window_options_with_offset(settings: &Settings, dx: f32, dy: f32) 
     };
     let width = state.width.clamp(610.0, 8192.0) as f32;
     let height = state.height.clamp(300.0, 8192.0) as f32;
-    let origin = match (state.x, state.y) {
-        (Some(x), Some(y)) => gpui_kit::Point::new(px((x as f32) + dx), px((y as f32) + dy)),
-        _ => gpui_kit::Point::new(px(dx), px(dy)),
-    };
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin,

@@ -27,11 +27,11 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 2.1 | 标签页新建/切换/关闭 | `src/views/tabbar.cpp` | `src/app.rs` `TabState` | 🟡 | |
-| 2.2 | 标签拖拽排序 | `tabbar.cpp` | — | ⬜ | M4 |
-| 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | — | ⬜ | M4 |
-| 2.4 | 标签右键菜单 | `tabbar.cpp` | — | ⬜ | M4 |
-| 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | — | ⬜ | M4 |
+| 2.1 | 标签页新建/切换/关闭 | `src/views/tabbar.cpp` | `src/app.rs` `TabState` | ✅ | T16：新建/切换/关闭/中键关闭；关闭时按原版 `Utils::showExitConfirmDialog` 对运行中进程弹确认（文案同原版）。 |
+| 2.2 | 标签拖拽排序 | `tabbar.cpp` | `src/app.rs` `reorder_tab` + dtk-gpui `TabBar` `DragEnd::Reorder` | ✅ | T16 Xvfb 实测（拖动 BBB 到 AAA 前，`tabMoved` 同规则）；拖动期间 `window.prevent_default()` 防标题栏拖窗。 |
+| 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | `src/app.rs` `detach_tab` + dtk-gpui `DragEnd::Detach` | ✅ | T16：拖出边界 10px 判定，窗口原点=释放点（`window_options_at`），原窗口无标签时关闭且不持久化被拖走窗口几何；会话随终端实体迁移。已知差异：**不支持从别的窗口拖入合并**（原版 `insertFromMimeData`，组件 P2）。 |
+| 2.4 | 标签右键菜单 | `tabbar.cpp` | `src/app.rs` `render_popup_menu` | ✅ | T16：关闭标签页/关闭其他标签页/重命名标题，文案与禁用条件同原版（单标签时“关闭其他”禁用）。 |
+| 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | `src/app.rs` `render_rename_dialog` + `src/titles.rs` | ✅ | T16：普通/远程标题格式两行 + 插入占位符菜单（7/5 项，文案同原版 zh_CN），确定后写每终端自定义格式并即时刷新；`%w` 改为 shell 标题语义（修 T10 遗留）。 |
 | 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | 🟡 | 分屏与关闭已有；方向键焦点需对齐。T14 验收发现：右键/快捷键创建分屏后窗格白屏（无 panic，新终端进程已启动），疑为分屏布局尺寸问题，留 M4 |
 | 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | 🟡 | |
 | 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4 |
@@ -41,7 +41,7 @@
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 3.1 | PTY 创建、shell 启动、`-e` 执行 | `src/views/termwidget.cpp` | `src/terminal.rs`（portable-pty） | 🟡 | |
-| 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs`（`ExitPolicy`）、`src/app.rs`（`handle_child_exit`） | ✅ | T10：默认自动关闭；`-e` 隐含 keep-open；`-C` 非 keep-open 自动补 `exit`；keep-open 打印提示、任意键退出；Xvfb 实测 + 5 项单测。非 0 退出的标题反馈待 M4 的 `%w` 语义修正 |
+| 3.2 | 进程退出行为/自动关闭/`--keep-open` | `termwidget.cpp`、`mainwindow.cpp` | `src/terminal.rs`（`ExitPolicy`）、`src/app.rs`（`handle_child_exit`） | ✅ | T10：默认自动关闭；`-e` 隐含 keep-open；`-C` 非 keep-open 自动补 `exit`；keep-open 打印提示、任意键退出；Xvfb 实测 + 5 项单测。`%w` 已在 T16 改为 shell 标题语义 |
 | 3.3 | 终端仿真（滚动回看、选区、URL） | `termwidget.cpp`（Qt 内置） | `src/terminal.rs`（alacritty_terminal） | 🟡 | |
 | 3.4 | 搜索回滚定位、大小写 | `pagesearchbar.cpp` | `src/terminal.rs` `set_search/find_next` | ✅ | T11：全历史（含 scrollback）子串匹配；next/prev 按原版方向并在端点回绕；命中行滚到视口顶部并选中高亮；原版固定区分大小写（默认勾选，保留复选框作为开关）。7 项搜索单测 + Xvfb 实测（row 42 回滚、双向回绕、大小写） |
 | 3.5 | 光标形状与闪烁 | `termwidget.cpp`、`TerminalDisplay.cpp` | `src/terminal.rs` | ✅ | T12：四形状（方块/下划线/I 型/粗下划线）+ DECSCUSR 覆盖；闪烁半周期 500ms、按键/焦点重置相位、失焦实心（方块转描边）；初始可见。修 RGB→HSLA 误用（光标/文字颜色此前被当 HSL 解释）。Xvfb 四形状 + 闪烁开关 + 失焦实测 |
