@@ -2,7 +2,7 @@
   "version": 1,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-03T15:10:19+08:00",
+  "updated": "2026-12-03T15:12:43+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
@@ -36,8 +36,8 @@
     }
   ],
   "inject": {
-    "hash": "810763ef82b1",
-    "rounds": 1,
-    "at": "2026-12-03T14:52:25+08:00"
+    "hash": "6af8421b36a5",
+    "rounds": 0,
+    "at": "2026-12-03T15:12:43+08:00"
   }
 }

@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:07:21+08:00",
+  "updated": "2026-12-03T15:11:08+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -214,7 +214,7 @@
       "id": "T6",
       "title": "建立原版配置 fixtures 与兼容性测试骨架",
       "milestone": "M2",
-      "status": "todo",
+      "status": "doing",
       "depends": [],
       "verify": {
         "type": "shell",
@@ -231,11 +231,11 @@
       },
       "crash_count": 0,
       "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
+      "claimed_by": "sess_de11347c-886c-45d2-9322-dde05838064f",
+      "claimed_at": "2026-12-03T15:11:08+08:00",
       "result": null,
       "created": "2026-12-03T14:43:18+08:00",
-      "updated": "2026-12-03T14:43:18+08:00"
+      "updated": "2026-12-03T15:11:08+08:00"
     },
     {
       "id": "T7",

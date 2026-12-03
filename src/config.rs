@@ -370,3 +370,101 @@ impl WindowState {
     }
 }
 
+
+#[cfg(test)]
+mod config_compat_tests {
+    //! 原版配置兼容测试：fixtures 全部来自原版 deepin-terminal（见 tests/fixtures/README.md）。
+
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    /// 写回测试用的临时目录，位于 target/ 下（已被 .gitignore 忽略）。
+    fn scratch(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp");
+        fs::create_dir_all(&dir).expect("创建 target/tmp");
+        let path = dir.join(name);
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn config_compat_fixtures_are_complete() {
+        for name in [
+            "config.conf",
+            "config-unknown.conf",
+            "server-config.conf",
+            "command-config.conf",
+            "customTheme.colorscheme",
+            "wininfo-config.conf",
+        ] {
+            let path = fixture(name);
+            let meta = fs::metadata(&path).unwrap_or_else(|_| panic!("缺少 fixture: {}", path.display()));
+            assert!(meta.len() > 0, "fixture 为空: {}", path.display());
+        }
+    }
+
+    #[test]
+    fn config_compat_reads_flat_and_dotted_sections() {
+        let store = ConfigStore::load(fixture("config.conf"));
+
+        // 扁平段（原版与 DSettings 段同时写出的一份）
+        assert_eq!(store.get("basic.interface", "theme").as_deref(), Some("Light"));
+        assert_eq!(store.get("advanced.scroll", "history_size").as_deref(), Some("5000"));
+        assert_eq!(store.get("advanced.shell", "default_shell").as_deref(), Some("$SHELL"));
+
+        // DSettings 点号段：[basic.interface.theme] value=Light
+        assert_eq!(
+            store.get("basic.interface.theme", "value").as_deref(),
+            Some("Light")
+        );
+
+        // 快捷键：斜杠段 + value 键
+        assert_eq!(store.get("shortcuts", "tab/new_tab").as_deref(), Some("Ctrl+Shift+T"));
+    }
+
+    #[test]
+    fn config_compat_roundtrip_preserves_unknown_keys() {
+        let path = scratch("config-roundtrip.conf");
+        fs::copy(fixture("config-unknown.conf"), &path).expect("复制 fixture");
+
+        let mut store = ConfigStore::load(path.clone());
+        store.set("basic.interface", "theme", "Dark");
+        store.save().expect("写回配置");
+
+        let reloaded = ConfigStore::load(path);
+        assert_eq!(reloaded.get("basic.interface", "theme").as_deref(), Some("Dark"));
+        // 未知键/未知段必须原样保留
+        assert_eq!(reloaded.get("basic.interface", "legacy_key").as_deref(), Some("keepme"));
+        assert_eq!(reloaded.get("future.setting", "value").as_deref(), Some("keep"));
+        // 未触碰的快捷键与点号段仍在（T7 起点号段还会与扁平段同步为 Dark）
+        assert_eq!(
+            reloaded.get("shortcuts", "terminal/copy").as_deref(),
+            Some("Ctrl+Shift+C")
+        );
+        assert!(reloaded.get("basic.interface.theme", "value").is_some());
+    }
+
+    #[test]
+    #[ignore = "T7：DSettings 点号段回写尚未实现"]
+    fn config_compat_writes_dotted_section_back() {
+        let path = scratch("config-dotted.conf");
+        fs::copy(fixture("config.conf"), &path).expect("复制 fixture");
+
+        let mut store = ConfigStore::load(path.clone());
+        store.set("basic.interface", "theme", "Dark");
+        store.save().expect("写回配置");
+
+        let reloaded = ConfigStore::load(path);
+        assert_eq!(
+            reloaded.get("basic.interface.theme", "value").as_deref(),
+            Some("Dark"),
+            "DSettings 点号段应与扁平段同步更新"
+        );
+    }
+}
