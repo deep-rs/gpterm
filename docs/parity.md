@@ -16,8 +16,8 @@
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 1.1 | 主窗口创建、标题栏、菜单 | `src/main/mainwindow.cpp`、`src/views/titlebar.cpp` | `src/app.rs`、`src/main.rs` | 🟡 | 菜单项已有（新建窗口/自定义命令/远程管理/设置/主题/帮助/关于/退出） |
-| 1.2 | 窗口模式 normal/maximum/fullscreen/splitscreen | `mainwindow.cpp`、`utils.cpp` `parseCommandLine` | `src/main.rs`、`src/cli.rs` | 🟡 | 命令行 `-m` 未实现 |
-| 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState` | ✅ | 读写原版 `[General] window_width/window_height`，保留未知键（quake 等）；原版不持久化坐标 |
+| 1.2 | 窗口模式 normal/maximum/fullscreen/splitscreen | `mainwindow.cpp`、`utils.cpp` `parseCommandLine` | `src/main.rs`、`src/cli.rs`、`src/window.rs`、`src/app.rs` | ✅ | T18：`-m/--window-mode`（值 `normal|maximum|fullscreen|splitscreen`，非法值打印 help 后退出 0，与原版 `showHelp` 一致）；设置项 `advanced.window.use_on_starting`（`window_normal|window_maximum|fullscreen|split_screen`）作默认值、`-m` 覆盖；normal 读 `wininfo-config.conf` 尺寸并居中（`singleFlagMove`），maximum/fullscreen 以 1000×600 居中建窗后最大化/全屏（GPUI 映射前的 `_NET_WM_STATE` 会被窗管丢弃，故在窗口构造时补发），splitscreen 半屏尺寸（有合成器 `w/2 × h-1`，无合成器 `w/2-2 × h-3`）且 `setWindowRadius(0)` 方角；非 normal 启动的窗口关闭不写几何。全屏标题栏补“退出全屏”按钮（原版 `DTitlebarDWindowQuitFullscreenButton`）。Xvfb+kwin 实测四模式、非法值与退出码、设置项优先级、新窗口继承设置；单测 `window::window_mode_tests`、`cli_parse_window_mode_aliases` |
+| 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState`、`src/app.rs` | ✅ | 读写原版 `[General] window_width/window_height`，保留未知键（quake 等）；原版不持久化坐标。T18 补齐 `saveWindowSize` 过滤：非 normal 启动不写、半屏尺寸（`halfScreenSize()` 或高度 +1）不写、最大化/全屏写最大化前还原尺寸；窗管关闭（`WM_DELETE_WINDOW`/Alt+F4）与自绘关闭按钮都落盘。Xvfb 实测 1200x700 恢复、拖动到 1300x800 保存、半屏/半屏+1 不保存、960x1078 保存、maximum/fullscreen/splitscreen 启动关闭后尺寸不变、最大化/全屏关闭写还原尺寸 |
 | 1.4 | 多窗口管理、新窗口偏移 | `windowsmanager.cpp` | `src/app.rs` `open_new_window` | 🟡 | |
 | 1.5 | DBus 单实例、参数转发、服务接口 | `src/main/dbusmanager.cpp`、`service.cpp`、`terminalapplication.cpp` | — | ⬜ | M7 |
 | 1.6 | 雷神（quake）窗口 | `mainwindow.cpp`、`termwidgetpage.cpp` `slotQuake*` | — | ⬜ | M7 |
@@ -34,7 +34,7 @@
 | 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | `src/app.rs` `render_rename_dialog` + `src/titles.rs` | ✅ | T16：普通/远程标题格式两行 + 插入占位符菜单（7/5 项，文案同原版 zh_CN），确定后写每终端自定义格式并即时刷新；`%w` 改为 shell 标题语义（修 T10 遗留）。 |
 | 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | ✅ | T17：修复分屏后整页白屏（分屏容器 `div().flex_1()` 漏 `.flex()`，display Block 导致子窗格全宽零高）；横/纵向语义与菜单一致（横向=上下、纵向=左右）；第 2 层只允许分与父分割器垂直的方向、第 3 层起禁止，终端总数按 `MAXWIDGETCOUNT` 置灰/忽略；新分屏继承当前 cwd、成为当前工作区并获得焦点；`termwidgetpage.cpp` `focusNavigation/GetComparePoint` 的四方向几何探测（边缘外 1px、首命中、含边界、不环绕）；Tab 切换后焦点交还当前工作区；标签标题跟随活动窗格；分屏线 1px 取 DTK Highlight。Xvfb 实测（左右/上下、2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随）。已知差异：分屏线不能拖动调比例（QSplitter handle 拖拽未实现，M8 收口） |
 | 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | ✅ | T17：`TermWidgetPage::closeSplit` 语义——页内多分屏只关当前（有前台进程先按原版文案确认，count=1）；最后一个终端等价关标签页（走标签页运行进程确认）；“关闭其他工作区”按其他分屏运行进程数只提示一次，确认后全部关闭并回到当前分屏；关闭后焦点交给兄弟子树第一个终端（`replaceWidget` + `findChild` 规则），自动退出（shell `exit`）同样收缩分屏并转移焦点。Xvfb 实测取消/确认、最后窗格关标签并退出、`sleep` 进程被杀、菜单入口。 |
-| 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | — | ⬜ | M4/T18 |
+| 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | `src/window.rs`、`src/main.rs`、`src/app.rs` | ✅ | T18：`-m splitscreen` 以半屏尺寸（有合成器 `w/2 × h-1`，无合成器 `w/2-2 × h-3`，受最小尺寸 610×300 钳制）启动、窗口方角；设置项 `use_on_starting=split_screen` 等效；半屏启动关闭不写 `wininfo-config.conf`；窗口位置由窗管放置（原版只 `resize` 不 `move`）。Xvfb 实测 kwin 960×1079、openbox 958×1051（窗管按框架高度钳制）、方角与普通窗圆角对比 |
 
 ## 三、终端核心（TermWidget）
 
@@ -79,7 +79,7 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | T10 已接入 `-e/--execute`（隐含 keep-open）、`-C/--run-script`、`--keep-open`；`-m/-q` 待 M7 |
+| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | T10 已接入 `-e/--execute`（隐含 keep-open）、`-C/--run-script`、`--keep-open`；T18 接入 `-m/--window-mode`（含 `--window-mode=`；非法值打印 help）；`-q/--quake-mode` 待 M7 |
 | 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
 | 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
@@ -91,7 +91,7 @@
    - `ConfigStore` 只识别 `[group/key]` 斜杠段，读不到原版 DSettings 点号段；
    - `server-config.conf` 被写成 TOML，原版是 INI 分组 `user@host@port`；
    - 自定义主题读 `custom-theme.conf`，原版是 `customTheme.colorscheme` 且 `expand_theme` 存路径。
-2. **CLI 选项缺失（M7）**：`-m/-q` 尚未解析；`-e/-C/--keep-open` 已在 T10 接入（`-e` 隐含 keep-open，与原版一致）。
+2. **CLI 选项缺失（M7）**：`-q/--quake-mode` 尚未解析（T18 已接入 `-m/--window-mode`）；`-e/-C/--keep-open` 已在 T10 接入（`-e` 隐含 keep-open，与原版一致）。
 3. **DBus/单实例（M7）**：当前多进程各自为政，无法把参数转发给已运行实例。
 4. **编码切换与 sz/rz 上传下载（M7）**：右键菜单入口已按原版对齐（T14），编码面板、上传/下载的实际功能尚未实现（点击给出“尚未实现”提示）。
 

@@ -14,6 +14,7 @@ use crate::terminal::{
 };
 use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
 use crate::titles;
+use crate::window::{self, WindowMode};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
@@ -373,6 +374,12 @@ pub struct MainWindow {
     /// 本窗口句柄：子进程退出后自动关闭最后一个标签时用它移除窗口。
     window_handle: gpui_kit::AnyWindowHandle,
     maximized: bool,
+    /// 当前窗口是否全屏（F11 / 原版 `switchFullscreen`）。全屏与最大化的
+    /// 还原尺寸都记在 `restore_bounds`，关闭时只写还原尺寸。
+    fullscreen: bool,
+    /// 启动模式（原版 `m_IfUseLastSize` 的来源）：maximum/fullscreen/
+    /// splitscreen 启动的窗口关闭时不写 `wininfo-config.conf`。
+    mode: WindowMode,
     /// Windowed geometry kept while maximized, so it is what gets persisted
     /// when the user closes a maximized window.
     restore_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
@@ -516,6 +523,9 @@ impl MainWindow {
         let dialog_cursor_blink = settings.cursor_blink;
         let dialog_blur = settings.blurred_background;
         let dialog_ctrl_scroll = settings.ctrl_scroll_zoom;
+        // 原版 `initWindowAttribute` 与窗口构建（`main.rs`）使用同一套解析：
+        // 命令行 `-m` 优先，其次 `advanced.window.use_on_starting`。
+        let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
         let mut this = Self {
             settings,
             scheme,
@@ -525,7 +535,11 @@ impl MainWindow {
             next_pane_id: 1,
             menu_contexts: std::collections::HashMap::new(),
             window_handle: window.window_handle(),
-            maximized: false,
+            // 启动即最大化/全屏时，先把逻辑状态置位，标题栏按钮与关闭过滤
+            // 不必等窗管事件回填（X11 上 `is_maximized()` 是异步的）。
+            maximized: mode == WindowMode::Maximum,
+            fullscreen: mode == WindowMode::Fullscreen,
+            mode,
             restore_bounds: None,
             drag_pending: false,
             menu_open: false,
@@ -570,6 +584,26 @@ impl MainWindow {
             // 交给当前终端页；接管的终端实体不会重新构造，这里显式交还。
             this.focus_active_terminal(window, cx);
         }
+        // 原版 `initWindowAttribute`：maximum 走
+        // `setWindowState(WindowMaximized)`，fullscreen 走 `switchFullscreen(true)`。
+        // 这里必须等窗口映射后再发客户端消息（GPUI 在 `Window::new` 末尾
+        // MapWindow；创建时 `WindowBounds::Maximized` 的消息会被窗管丢弃）。
+        match this.mode {
+            WindowMode::Maximum => window.zoom_window(),
+            // 全屏会触发窗口尺寸重算；在构造过程（root 尚未替换）里同步
+            // 切换会让 GPUI 在绘制前访问空的根节点，推迟到本次更新结束。
+            WindowMode::Fullscreen => {
+                window.defer(cx, |window, _| window.toggle_fullscreen());
+            }
+            _ => {}
+        }
+        // 窗管发起的关闭（`WM_DELETE_WINDOW` / Alt+F4 / 任务栏）也要像 Qt
+        // `closeEvent` 一样持久化几何；自绘标题栏的关闭按钮走 on_close。
+        let close_weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = close_weak.update(cx, |this, cx| this.save_window_state(window, cx));
+            true
+        });
         this
     }
 
@@ -917,12 +951,11 @@ impl MainWindow {
         let settings = self.settings.clone();
         let scheme = self.scheme.clone();
         let cli = Cli::default();
-        let result = cx.open_window(
-            crate::window_options_at(&settings, origin),
-            move |window, cx| {
-                cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], window, cx))
-            },
-        );
+        let mode = WindowMode::resolve(None, &settings.window_use_on_starting);
+        let options = crate::window_options_at(&settings, mode, origin, cx);
+        let result = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], window, cx))
+        });
         match result {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -1060,11 +1093,31 @@ impl MainWindow {
             return;
         }
         let handle = self.window_handle;
-        let restore_bounds = self.restore_bounds;
+        // 拖出标签关原窗（原版 `m_IfUseLastSize=false`）与半屏/最大化启动的
+        // 窗口都不写几何；最大化/全屏时写最大化前的还原尺寸。
+        let enabled = save_geometry && self.mode.persists_geometry();
+        let stretched = self.maximized || self.fullscreen;
+        let restore_bounds = if stretched { self.restore_bounds } else { None };
         cx.defer(move |cx| {
-            let _ = cx.update_window(handle, move |_, window, _| {
-                if save_geometry {
-                    save_window_state(restore_bounds.unwrap_or_else(|| window.bounds()));
+            let _ = cx.update_window(handle, move |_, window, app| {
+                if enabled {
+                    let bounds = if stretched {
+                        restore_bounds
+                    } else if window.is_maximized() || window.is_fullscreen() {
+                        None
+                    } else {
+                        Some(window.bounds())
+                    };
+                    if let Some(bounds) = bounds {
+                        let half = half_screen_size_for(app);
+                        if !window::is_half_screen_size(
+                            bounds.size.width.as_f32() as f64,
+                            bounds.size.height.as_f32() as f64,
+                            half,
+                        ) {
+                            save_window_state(bounds);
+                        }
+                    }
                 }
                 window.remove_window();
             });
@@ -1116,8 +1169,34 @@ impl MainWindow {
     }
 
     /// 关窗时持久化几何，保持与原版 `wininfo-config.conf` 的读写一致。
-    fn save_window_state(&self, window: &Window) {
-        save_window_state(self.restore_bounds.unwrap_or_else(|| window.bounds()));
+    /// 原版 `NormalWindow::saveWindowSize` 的三条过滤：
+    /// 1. `m_IfUseLastSize=false`（maximum/fullscreen/splitscreen 启动）不写；
+    /// 2. 窗口恰好是半屏尺寸（或高度 +1）不写；
+    /// 3. 最大化/全屏/最小化状态下不写被撑满的尺寸，写最大化前的还原尺寸。
+    fn save_window_state(&self, window: &Window, cx: &App) {
+        if !self.mode.persists_geometry() {
+            return;
+        }
+        let bounds = if self.maximized || self.fullscreen || window.is_maximized() {
+            match self.restore_bounds {
+                Some(bounds) => bounds,
+                // 启动即最大化/全屏（此时上面已被 persists_geometry 拦下）
+                // 或 WM 直接最大化：没有可还原的普通尺寸就不写。
+                None => return,
+            }
+        } else if window.is_fullscreen() {
+            return;
+        } else {
+            window.bounds()
+        };
+        if window::is_half_screen_size(
+            bounds.size.width.as_f32() as f64,
+            bounds.size.height.as_f32() as f64,
+            half_screen_size_for(cx),
+        ) {
+            return;
+        }
+        save_window_state(bounds);
     }
 
     fn sync_tab_state(&mut self, cx: &mut Context<Self>) {
@@ -1400,8 +1479,7 @@ impl MainWindow {
                 cx.notify();
             }
             TerminalAction::ToggleFullscreen => {
-                window.toggle_fullscreen();
-                cx.notify();
+                self.toggle_fullscreen(window, cx);
             }
             TerminalAction::RenameTab => {
                 self.open_rename_dialog(self.active_tab, window, cx);
@@ -1461,8 +1539,12 @@ impl MainWindow {
         // 与 main.rs 同一条路径：不经 gpui_kit::open_window 的 Root/WindowBorder，
         // 否则新窗口会多出 20px 内边距和整面半透明阴影，透明度/圆角与主窗口
         // 不一致。
+        // 原版 `createNormalWindow` 不带 StartWindowState 时由设置项决定窗口
+        // 模式（`getConfigWindowState` 的默认分支）。
+        let mode = WindowMode::resolve(None, &settings.window_use_on_starting);
+        let options = crate::window_options_with_offset(&settings, mode, 48.0, 48.0, cx);
         let result = cx.open_window(
-            crate::window_options_with_offset(&settings, 48.0, 48.0),
+            options,
             |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, window, cx)),
         );
         match result {
@@ -1474,6 +1556,11 @@ impl MainWindow {
     }
 
     fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 全屏时最大/还原按钮仍可见（DTK 全屏标题栏保留按钮组）；不叠加
+        // 最大化，避免把撑满的尺寸写成还原尺寸。
+        if self.fullscreen || window.is_fullscreen() {
+            return;
+        }
         let was_maximized = self.maximized || window.is_maximized();
         if !was_maximized {
             // Remember the windowed geometry so closing while maximized does
@@ -1485,6 +1572,22 @@ impl MainWindow {
         if !self.maximized {
             self.restore_bounds = None;
         }
+        cx.notify();
+    }
+
+    /// 原版 `NormalWindow::switchFullscreen`：全屏同样不把撑满的尺寸写进
+    /// wininfo；退出全屏后焦点交还终端。标题栏的“退出全屏”按钮与 F11 共用。
+    fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_fullscreen = self.fullscreen || window.is_fullscreen();
+        if !was_fullscreen && !self.maximized && self.restore_bounds.is_none() {
+            self.restore_bounds = Some(window.bounds());
+        }
+        window.toggle_fullscreen();
+        self.fullscreen = !was_fullscreen;
+        if !self.fullscreen && !self.maximized {
+            self.restore_bounds = None;
+        }
+        self.focus_active_terminal_deferred(cx);
         cx.notify();
     }
 
@@ -2468,6 +2571,19 @@ fn save_window_state(bounds: gpui_kit::Bounds<gpui_kit::Pixels>) {
     .save();
 }
 
+/// 当前屏幕可用区域的半屏尺寸（原版 `halfScreenSize()`；调用方比较保存过滤）。
+fn half_screen_size_for(app: &App) -> (f64, f64) {
+    let Some(display) = app.primary_display() else {
+        return window::half_screen_size(1920.0, 1080.0, false);
+    };
+    let bounds = display.visible_bounds();
+    window::half_screen_size(
+        bounds.size.width.as_f32() as f64,
+        bounds.size.height.as_f32() as f64,
+        dtk_gpui::widgets::window_effects::has_composite(),
+    )
+}
+
 fn term_handle(this: &MainWindow) -> Entity<Terminal> {
     this.active_terminal().expect("no active terminal")
 }
@@ -2516,7 +2632,12 @@ impl Render for MainWindow {
             dtk_gpui::widgets::window_effects::window_is_transparent(self.settings.opacity);
         // 窗口不用 gpui-component 的 WindowBorder 壳（见 main.rs）：根容器自己
         // 按系统圆角裁切；无合成器时 live_window_radius() 为 0，退化为方角。
-        let window_radius = dtk_gpui::widgets::live_window_radius();
+        // 半屏启动按原版 `setWindowRadius(0)` 强制方角。
+        let window_radius = if self.mode.is_split_screen() {
+            0.0
+        } else {
+            dtk_gpui::widgets::live_window_radius()
+        };
         let screen_filled = dtk_gpui::widgets::window_is_screen_filled(window, cx);
         let mode = cx.dtk_theme().size_mode();
         let tb_h = dtk_gpui::widgets::titlebar_height_for(mode);
@@ -2598,6 +2719,7 @@ impl Render for MainWindow {
             )
             .buttons(default_window_buttons(true))
             .maximized(self.maximized)
+            .fullscreen(self.fullscreen)
             .separator_visible(true)
             .on_menu({
                 let weak = weak.clone();
@@ -2616,10 +2738,16 @@ impl Render for MainWindow {
                     let _ = weak.update(cx, |this, cx| this.toggle_maximize(window, cx));
                 }
             })
+            .on_quit_full({
+                let weak = weak.clone();
+                move |window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.toggle_fullscreen(window, cx));
+                }
+            })
             .on_close({
                 let weak = weak.clone();
                 move |window, cx| {
-                    let _ = weak.update(cx, |this, _cx| this.save_window_state(window));
+                    let _ = weak.update(cx, |this, cx| this.save_window_state(window, cx));
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = false;
                         this.dialog = None;

@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T02:29:02+08:00",
+  "updated": "2026-12-04T03:09:27+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 14
+    "used_rounds": 15
   },
   "milestones": [
     {
@@ -38,7 +38,7 @@
       "id": "M4",
       "title": "窗口、标签与分屏对齐",
       "acceptance": "TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M5",
@@ -584,7 +584,7 @@
       "id": "T18",
       "title": "窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T17"
       ],
@@ -608,7 +608,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:34+08:00",
-      "updated": "2026-12-03T14:43:34+08:00"
+      "updated": "2026-12-04T02:32:37+08:00"
     },
     {
       "id": "T19",

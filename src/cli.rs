@@ -14,6 +14,9 @@ pub struct Cli {
     pub script: Option<String>,
     /// 原版 `--keep-open`；`-e` 也会隐含置位（原版 Bug#42864）。
     pub keep_open: bool,
+    /// 原版 `-m/--window-mode`：`normal|maximum|fullscreen|splitscreen`。
+    /// 原版在 `appControl` 时校验，非法值打印 help 后退出。
+    pub window_mode: Option<String>,
     pub help: bool,
     pub version: bool,
 }
@@ -78,6 +81,11 @@ where
             "-t" | "--title" => {
                 cli.title = args.next();
             }
+            "-m" | "--window-mode" => {
+                // 缺失值时留空串，交给 main 走“非法值打印 help”路径（原版
+                // QCommandLineParser 缺值同样解析失败）。
+                cli.window_mode = Some(args.next().unwrap_or_default());
+            }
             "-h" | "--help" => cli.help = true,
             "-v" | "--version" => cli.version = true,
             other => {
@@ -89,6 +97,8 @@ where
                     cli.title = Some(value.to_string());
                 } else if let Some(value) = other.strip_prefix("--run-script=") {
                     cli.script = Some(value.to_string());
+                } else if let Some(value) = other.strip_prefix("--window-mode=") {
+                    cli.window_mode = Some(value.to_string());
                 }
             }
         }
@@ -106,6 +116,7 @@ pub fn print_help() {
                --keep-open           命令结束后保留终端，按任意键退出\n\
            -w, --work-directory <目录> 设置终端工作目录\n\
            -t, --title <标题>        设置终端标题\n\
+           -m, --window-mode <模式>  设置终端开启的模式（normal, maximum, fullscreen, splitscreen）\n\
            -v, --version             显示版本号\n\
            -h, --help                显示帮助"
     );
@@ -158,5 +169,30 @@ mod cli_parse_tests {
             parse(&["--work-directory=/tmp"]).workdir.as_deref(),
             Some("/tmp")
         );
+    }
+
+    #[test]
+    fn cli_parse_window_mode_aliases() {
+        assert_eq!(
+            parse(&["-m", "maximum"]).window_mode.as_deref(),
+            Some("maximum")
+        );
+        assert_eq!(
+            parse(&["--window-mode", "splitscreen"]).window_mode.as_deref(),
+            Some("splitscreen")
+        );
+        assert_eq!(
+            parse(&["--window-mode=fullscreen"]).window_mode.as_deref(),
+            Some("fullscreen")
+        );
+        // 缺值时保留空串，由 main 按非法值打印 help。
+        assert_eq!(parse(&["-m"]).window_mode.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn cli_parse_execute_stops_at_window_mode() {
+        let cli = parse(&["-e", "echo", "hi", "-m", "normal"]);
+        assert_eq!(cli.command, Some(vec!["echo".to_string(), "hi".to_string()]));
+        assert_eq!(cli.window_mode.as_deref(), Some("normal"));
     }
 }

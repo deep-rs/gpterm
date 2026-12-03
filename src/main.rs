@@ -10,43 +10,64 @@ mod keys;
 mod terminal;
 mod theme;
 mod titles;
+mod window;
 
 use crate::config::{Settings, WindowState};
+use crate::window::WindowMode;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Bounds, SharedString, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
+    App, Bounds, Point, SharedString, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, px, size,
 };
 
-pub(crate) fn window_options(settings: &Settings) -> WindowOptions {
-    window_options_with_offset(settings, 0.0, 0.0)
+/// 原版 `WINDOW_DEFAULT_WIDTH/HEIGHT`（`src/common/utils.h`）。
+const DEFAULT_WINDOW_WIDTH: f32 = 1000.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 600.0;
+/// 原版 `WINDOW_MIN_WIDTH/HEIGHT`：`setMinimumSize(m_MinWidth, m_MinHeight)`。
+const MIN_WINDOW_WIDTH: f32 = 610.0;
+const MIN_WINDOW_HEIGHT: f32 = 300.0;
+
+/// 主窗口启动（原版 `NormalWindow::initWindowAttribute`）：
+/// - normal：读 `wininfo-config.conf` 尺寸，`singleFlagMove` 居中；
+/// - maximum/fullscreen：`setDefaultLocation`（1000×600）+ 最大化/全屏；
+/// - splitscreen：半屏尺寸（不居中，窗口管理器放置）。
+pub(crate) fn window_options(settings: &Settings, mode: WindowMode, cx: &App) -> WindowOptions {
+    window_options_impl(settings, mode, None, cx)
 }
 
-/// New windows must not land exactly behind the existing one: that makes the
-/// “新建窗口” menu item look like it did nothing. The reference terminal lets
-/// the WM place a fresh process, so offset our in-process window similarly.
-pub(crate) fn window_options_with_offset(settings: &Settings, dx: f32, dy: f32) -> WindowOptions {
+/// 新窗口不能正好落在现有窗口正后方（否则“新建窗口”菜单看起来没反应）。
+/// 原版让窗口管理器放置新进程的窗口，这里用固定偏移近似；标签拖出时传释放点。
+pub(crate) fn window_options_with_offset(
+    settings: &Settings,
+    mode: WindowMode,
+    dx: f32,
+    dy: f32,
+    cx: &App,
+) -> WindowOptions {
     let state = WindowState::load();
     let origin = match (state.x, state.y) {
-        (Some(x), Some(y)) => gpui_kit::Point::new(px((x as f32) + dx), px((y as f32) + dy)),
-        _ => gpui_kit::Point::new(px(dx), px(dy)),
+        (Some(x), Some(y)) => Point::new(px((x as f32) + dx), px((y as f32) + dy)),
+        _ => Point::new(px(dx), px(dy)),
     };
-    window_options_at_origin(settings, origin)
+    window_options_impl(settings, mode, Some(origin), cx)
 }
 
 /// 指定窗口原点（标签拖出释放处，原版 `calculateDragDropWindowPosition`）。
 pub(crate) fn window_options_at(
     settings: &Settings,
-    origin: gpui_kit::Point<gpui_kit::Pixels>,
+    mode: WindowMode,
+    origin: Point<gpui_kit::Pixels>,
+    cx: &App,
 ) -> WindowOptions {
-    window_options_at_origin(settings, origin)
+    window_options_impl(settings, mode, Some(origin), cx)
 }
 
-fn window_options_at_origin(
+fn window_options_impl(
     settings: &Settings,
-    origin: gpui_kit::Point<gpui_kit::Pixels>,
+    mode: WindowMode,
+    requested_origin: Option<Point<gpui_kit::Pixels>>,
+    cx: &App,
 ) -> WindowOptions {
-    let state = WindowState::load();
     // 有合成器时窗口表面保持 ARGB：顶窗四角由根容器圆角裁切透出桌面。
     // 不透明度 < 100 时终端区域还要靠这层 alpha 混合，模糊由窗管协议处理。
     let surface_transparent = dtk_gpui::widgets::window_effects::has_composite();
@@ -60,13 +81,8 @@ fn window_options_at_origin(
     } else {
         WindowBackgroundAppearance::Opaque
     };
-    let width = state.width.clamp(610.0, 8192.0) as f32;
-    let height = state.height.clamp(300.0, 8192.0) as f32;
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin,
-            size: size(px(width), px(height)),
-        })),
+        window_bounds: Some(window_bounds_for(mode, requested_origin, cx)),
         titlebar: Some(TitlebarOptions {
             title: Some(SharedString::from("深度终端")),
             appears_transparent: true,
@@ -84,6 +100,86 @@ fn window_options_at_origin(
     }
 }
 
+fn window_bounds_for(
+    mode: WindowMode,
+    requested_origin: Option<Point<gpui_kit::Pixels>>,
+    cx: &App,
+) -> WindowBounds {
+    let display_bounds = cx.primary_display().map(|display| display.visible_bounds());
+    let (available_width, available_height) = display_bounds
+        .map(|bounds| {
+            (
+                bounds.size.width.as_f32() as f64,
+                bounds.size.height.as_f32() as f64,
+            )
+        })
+        .unwrap_or((1920.0, 1080.0));
+    let default_origin = requested_origin.unwrap_or_else(|| Point::new(px(0.), px(0.)));
+    let state = WindowState::load();
+    match mode {
+        WindowMode::Normal => {
+            let width = (state.width as f32).clamp(MIN_WINDOW_WIDTH, 8192.0);
+            let height = (state.height as f32).clamp(MIN_WINDOW_HEIGHT, 8192.0);
+            let size = size(px(width), px(height));
+            let origin = requested_origin
+                .unwrap_or_else(|| centered_origin(display_bounds, size));
+            WindowBounds::Windowed(Bounds { origin, size })
+        }
+        WindowMode::Maximum => {
+            // 先按 `setDefaultLocation`（1000×600）建窗，最大化在窗口映射
+            // 之后由 `MainWindow` 调 `zoom_window` 施加：GPUI 在创建时用
+            // 客户端消息 max/fullscreen，但映射前窗管会丢弃该消息。
+            let bounds = Bounds {
+                origin: requested_origin
+                    .unwrap_or_else(|| centered_origin(display_bounds, default_window_size())),
+                size: default_window_size(),
+            };
+            WindowBounds::Windowed(bounds)
+        }
+        WindowMode::Fullscreen => {
+            let bounds = Bounds {
+                origin: requested_origin
+                    .unwrap_or_else(|| centered_origin(display_bounds, default_window_size())),
+                size: default_window_size(),
+            };
+            WindowBounds::Windowed(bounds)
+        }
+        WindowMode::SplitScreen => {
+            let (half_width, half_height) = window::half_screen_size(
+                available_width,
+                available_height,
+                dtk_gpui::widgets::window_effects::has_composite(),
+            );
+            // 原版 resize() 受 `setMinimumSize` 限制：小屏上半屏宽度可能低于
+            // 最小宽度，按最小尺寸钳制。
+            let width = (half_width as f32).clamp(MIN_WINDOW_WIDTH, 8192.0);
+            let height = (half_height as f32).clamp(MIN_WINDOW_HEIGHT, 8192.0);
+            WindowBounds::Windowed(Bounds {
+                origin: default_origin,
+                size: size(px(width), px(height)),
+            })
+        }
+    }
+}
+
+fn default_window_size() -> gpui_kit::Size<gpui_kit::Pixels> {
+    size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT))
+}
+
+/// 原版 `Dtk::Widget::moveToCenter`（单实例首次窗口）：在屏幕可用区域内居中。
+fn centered_origin(
+    display_bounds: Option<Bounds<gpui_kit::Pixels>>,
+    size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> Point<gpui_kit::Pixels> {
+    let Some(display) = display_bounds else {
+        return Point::new(px(0.), px(0.));
+    };
+    Point::new(
+        display.origin.x + (display.size.width - size.width) * 0.5,
+        display.origin.y + (display.size.height - size.height) * 0.5,
+    )
+}
+
 fn main() {
     let cli = cli::parse();
     if cli.help {
@@ -94,13 +190,22 @@ fn main() {
         println!("deepin-terminal {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // 原版 `optWindowState`：非法值 `parser.showHelp(); qApp->quit();`
+    // （QCommandLineParser::showHelp 以 0 退出）。
+    if let Some(raw) = cli.window_mode.as_deref() {
+        if WindowMode::from_cli(raw).is_none() {
+            cli::print_help();
+            return;
+        }
+    }
     let settings = Settings::load();
+    let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
     let scheme = theme::resolve(&settings.theme, &settings.expand_theme);
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         dtk_gpui::theme::DtkTheme::init(cx, theme::color_type(&scheme));
         dtk_gpui::icons::DtkIconState::init(cx);
-        let options = window_options(&settings);
+        let options = window_options(&settings, mode, cx);
         // 直接用 App::open_window，不走 gpui_kit::open_window：后者会再包一层
         // gpui-base Root + gpui-component WindowState，其中 WindowBorder 给窗口
         // 加 20px 内边距并在内容背后画半透明阴影——终端透明区域会把阴影透出来

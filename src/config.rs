@@ -163,6 +163,9 @@ pub struct Settings {
     pub scroll_on_output: bool,
     pub ctrl_scroll_zoom: bool,
     pub shell: String,
+    /// 原版 `advanced.window.use_on_starting`：启动窗口模式内部值
+    /// （`window_normal|window_maximum|fullscreen|split_screen`）。
+    pub window_use_on_starting: String,
     pub shortcuts: BTreeMap<String, String>,
 }
 
@@ -174,7 +177,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let store = ConfigStore::load(config_dir().join("config.conf"));
+        Self::load_from(config_dir().join("config.conf"))
+    }
+
+    pub(crate) fn load_from(path: PathBuf) -> Self {
+        let store = ConfigStore::load(path);
         let int = |section: &str, key: &str, default: i32| {
             parse_int(&store.get_or(section, key, &default.to_string()), default)
         };
@@ -259,6 +266,11 @@ impl Settings {
             scroll_on_output: boolean("advanced.scroll", "scroll_on_output", true),
             ctrl_scroll_zoom: boolean("advanced.scroll", "zoom_on_ctrl_scrollwheel", true),
             shell,
+            window_use_on_starting: store.get_or(
+                "advanced.window",
+                "use_on_starting",
+                crate::window::WindowMode::SETTING_DEFAULT,
+            ),
             shortcuts: shortcuts_keys,
             store,
         }
@@ -286,6 +298,11 @@ impl Settings {
         store.set("advanced.scroll", "scroll_on_output", self.scroll_on_output);
         store.set("advanced.scroll", "zoom_on_ctrl_scrollwheel", self.ctrl_scroll_zoom);
         store.set("advanced.shell", "default_shell", &self.shell);
+        store.set(
+            "advanced.window",
+            "use_on_starting",
+            &self.window_use_on_starting,
+        );
         for (key, value) in &self.shortcuts {
             store.set("shortcuts", key, value);
         }
@@ -758,6 +775,33 @@ mod config_compat_tests {
         );
         // 扁平段与点号段必须一致，原版 Qt 界面读点号段、终端读扁平段
         assert_eq!(reloaded.get("basic.interface", "theme").as_deref(), Some("Dark"));
+    }
+
+    #[test]
+    fn config_compat_window_use_on_starting_roundtrip() {
+        let path = scratch("config-window-start.conf");
+        fs::write(
+            &path,
+            "[advanced.window]\nuse_on_starting=split_screen\n\n\
+             [advanced.window.use_on_starting]\nvalue=split_screen\n\n",
+        )
+        .expect("写测试配置");
+
+        let mut settings = Settings::load_from(path.clone());
+        assert_eq!(settings.window_use_on_starting, "split_screen");
+
+        settings.window_use_on_starting = "window_maximum".to_string();
+        settings.save().expect("写回配置");
+
+        let reloaded = Settings::load_from(path);
+        assert_eq!(reloaded.window_use_on_starting, "window_maximum");
+    }
+
+    #[test]
+    fn config_compat_window_use_on_starting_default() {
+        let path = scratch("config-window-start-empty.conf");
+        let settings = Settings::load_from(path);
+        assert_eq!(settings.window_use_on_starting, "window_normal");
     }
 
     #[test]

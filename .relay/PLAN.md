@@ -22,14 +22,15 @@
 - [x] M1 工程基线与 6.6.0 版本 —— 验收：git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。
 - [x] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
 - [x] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
-- [ ] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
+- [x] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
 - [ ] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
 - [ ] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
 - [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M4
-- 下一步精确动作：T17 已完成（分屏白屏修复、四方向焦点、关闭工作区语义，见决策记录）。下一步 **T18 窗口模式与几何持久化**：`mainwindow.cpp` `switchPage`、normal/maximum/fullscreen/splitscreen（`-m`）、`wininfo-config.conf` 几何（M2 已兼容读写）；手工验收用 Xvfb（`--display :181`，见 HANDOFF-011）。原版参考：`src/main/mainwindow.cpp`（`switchPage`/窗口状态/`updateMinHeight`）、`src/cli`。M4 收尾另需更新 `docs/parity.md` 1.2/2.8，并复查 T16/T17 已知差异（标签高度、分屏线不可拖动、跨窗拖入）。
+- 当前里程碑：M5（M4/T18 已完成并关闭 M4）
+- 下一步精确动作：进入 **M5/T19 DSettingsDialog 等价设置界面**——按原版 `src/settings/settings.cpp` 与 `src/assets/other/default-config.json` 盘点全部设置项/分组/控件类型/默认值，对照现有 `src/app.rs render_settings_dialog` 子集补齐布局与持久化（T19）；随后 T20 快捷键管理器（`shortcutmanager.cpp`：查看/修改/冲突检测/恢复默认）。M4 收尾已完成：`docs/parity.md` 1.2/1.3/2.8 已更新。
+- M4 遗留差异（不阻塞 M5）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
@@ -37,7 +38,7 @@
 
 - [x] T16 TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名
 - [x] T17 分屏/工作区四方向焦点与关闭语义对齐
-- [ ] T18 窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）
+- [x] T18 窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -53,6 +54,7 @@
 - 2026-12-04 M3/T15 完成（dtk-gpui `600a2b8` + 本仓 `d99c01c`，M3 关闭）：新增 `src/fonts.rs` 固化原版字体规则——默认 `Noto Sans Mono`/字号 11（5..50）、`QFont::setPointSize` 按 96 DPI `qRound(point*96/72)`、行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入；**坑：GPUI `descent()` 返回负数**，必须 `abs()`（首版行高 12 导致输出行重叠）。设置对话框字体改等宽下拉（白名单+REPCHAR 实测，dtk-gpui ComboBox 弹层改 `deferred` 绘制修遮挡）；默认字体不可用时仅未显式配置才回退系统 fixed 字体。Ctrl+滚轮/缩放只改终端显示 pointSize（越界忽略、不落盘），Ctrl+0 回设置字号；改字体保留缩放、改字号重置缩放；打开设置对话框重置临时控件。57 单测 + `check.sh`；Xvfb 实测字体切换（行高 20→17）、字号 5/11/16/50、Ctrl+滚轮后配置不变、Ctrl+0 像素级还原、重启持久化、弹层遮挡修复。已知：ComboBox 弹层无滚动（>10 项不可达，M5 随 DSettings 完整化处理）。
 - 2026-12-04 M4/T16 完成（dtk-gpui `6add2de` + 本仓 `8b94455`，手工 Xvfb 验收）：TabBar 全量对齐——(1) 拖拽排序走组件 `DragEnd::Reorder`，标签条 `mouse_down` 内 `window.prevent_default()` 让标题栏拖窗让位（否则拖标签先移动窗口），根节点 `on_mouse_move` 转发 `window_drag_update`；标签宽 clamp 110..450（原版 `minimumTabSizeHint/maximumTabSizeHint`）。(2) 拖出成新窗口：出条 10px 判 `DragEnd::Detach`，`MainWindow::new_with_tabs` 接管 Terminal 实体并重绑 action/exit/menu 回调，窗口原点=释放点，原窗口无标签则关闭且**不写被拖走窗口的几何**（`close_window_if_empty_impl(save_geometry=false)`）。(3) 右键菜单三项（关闭标签页/关闭其他标签页/重命名标题），单标签时禁用“关闭其他”；中键关闭；关闭有前台进程的标签先弹原版确认文案。(4) 重命名对话框：普通/远程两行格式 + 插入占位符菜单（7/5 项，zh_CN 原文），写每终端自定义格式；`src/titles.rs` 实现 `%n/%d/%D/%#/%u/%U/%h/%w` 展开与空标题兜底 `Terminal`，`%w` 从 cwd 改为 shell 标题（修 T10 遗留）。(5) **根因修复：自 M3 起标签条从未显示**——中间槽 wrapper 只有 `h(px)` 没有宽度，`TabBar` 的 `w_full()` 解析为 0；补 `.w_full()` 后恢复。(6) 标签条高度 40/32（原版 36/24），为容纳 32px 关闭按钮与原版 DTK 内边距，记差异。单测 61 项（+4 titles）、dtk-gpui 354 项（+2 tabbar）、`check.sh` 全过；Xvfb 实测右键菜单/重命名（含插入 `%#: %n - %d`）/多标签各自格式/排序/最窄最宽标签/拖出并保留会话/拖出最后一个标签关原窗/关闭其他/运行进程确认与确认关闭。已知差异：跨窗口拖入合并未实现（原版 `insertFromMimeData`）；标签溢出无左右滚动箭头；插入菜单在光标处追加而非替换全选。
 - 2026-12-04 M4/T17 完成（本仓 `49fc484`，手工 Xvfb 验收）：分屏与工作区语义对齐——(1) **白屏根因**：`render_pane_node` 非叶分支 `div().flex_1()` 漏 `.flex()`，display 默认 Block，两个子窗格排成全宽×零高、同原点，整页只剩容器底色；补 `.flex()`。(2) 方向语义与菜单一致（横向=上下 / 纵向=左右）；第 1 层两向可分、第 2 层只能分与父分割器垂直的方向、第 3 层起禁止（`getTermLayer` + splitter 方向），总数按 `MAXWIDGETCOUNT`（每窗口近似）忽略；分屏线 1px 取 `DPalette::Highlight`。(3) 新分屏继承当前 `workingDirectory()`、`setCurrentTerminal` 语义成为活动窗格并聚焦；Tab 切换/新建分屏后焦点交还当前工作区，标签标题跟随活动窗格。(4) 四方向焦点按原版 `focusNavigation`：当前窗格边缘外 1px 探测点、树序首命中、`QRect::contains(QPoint)` 含边界、无命中不动（不环绕）。(5) 关闭语义按 `closeSplit`：多分屏只关当前（`hasRunningProcess` 时 count=1 原版文案确认）；最后终端等价关标签；关闭其他工作区只提示一次其他分屏运行进程数；收缩时 `replaceWidget` 提升兄弟子树并让 `findChild` 首个终端接管焦点；shell 自动退出走同一收缩路径。(6) **GPUI 坑**：Terminal 的 key/focus 回调在自身 update 内同步派发 TerminalAction，窗口侧读取同一实体触发 double-lease panic（`Terminal::new` 末尾 focus 即启动崩溃）；`bind_terminal_handlers` 统一 `window.defer` 派发，`adopt_tabs` 复用。(7) 拖出标签的新窗口补键盘焦点（原版 `show()` 语义）；重命名对话框关闭后归还焦点。67 项单测（+6：几何导航/layer 规则/树收缩）、`check.sh` 全过；Xvfb 实测左右/上下/2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随、Alt+Q 关闭（取消/确认/进程被杀/最后窗格关标签退出）、Ctrl+Shift+Q、菜单层级显隐、shell exit 自动收缩、拖出窗口内分屏。已知差异：分屏线不能拖动调比例（QSplitter handle 拖拽，M8 收口）。
+- 2026-12-04 M4/T18 完成（M4 关闭，手工 Xvfb 验收）：窗口模式与几何持久化——(1) `src/window.rs` 固化 `WindowMode`（`normal|maximum|fullscreen|splitscreen` ↔ 设置值 `window_normal|window_maximum|fullscreen|split_screen`）与 `half_screen_size`（有合成器 `w/2 × h-1`、无合成器 `w/2-2 × h-3`）、半屏保存过滤；`-m/--window-mode[=]` 解析 + 非法值打印 help 退出 0（原版 `showHelp`）；设置项 `advanced.window.use_on_starting`（`Settings` 新增字段，读写保留）。`-m` 覆盖设置项；normal 读 wininfo 尺寸并居中，maximum/fullscreen 1000×600 居中后最大化/全屏，splitscreen 半屏 + 方角（`setWindowRadius(0)`）。(2) **GPUI 坑**：`Window::new` 在 MapWindow 前发 `_NET_WM_STATE` 客户端消息，kwin 丢弃 → `WindowBounds::Maximized/Fullscreen` 实际不生效；改为窗口化建窗、在 `MainWindow::new_with_tabs`（已映射）补 `zoom_window`；全屏同步切会 SIGSEGV，必须 `window.defer`。(3) 几何落盘：`m_IfUseLastSize` 语义（非 normal 启动不写）、半屏/半屏+1 不写、最大化/全屏写还原尺寸；补 `window.on_window_should_close` 覆盖窗管关闭（原先只有自绘关闭按钮落盘）。(4) 全屏标题栏接 dtk-gpui `with_quit_full`/`on_quit_full`（退出全屏按钮）。74→76 项单测（+5 window、+2 cli、+2 config 往返）、`check.sh` 全过；Xvfb+kwin 实测四模式、非法值、设置项优先级、新窗口继承、半屏边界 960×1079/960×1080 不写而 960×1078 写、maximum/fullscreen/splitscreen 关闭不写、最大化/全屏关闭写还原尺寸、退出全屏按钮与 F11。已知差异：窗口位置由窗管放置；resize 300ms 防抖保存未做（关闭时统一落盘，最终结果一致）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
