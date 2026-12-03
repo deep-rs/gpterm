@@ -134,9 +134,18 @@ fn parse_scheme(source: &str) -> (Rgb, Rgb, [Rgb; 16]) {
                 "Background" => background = rgb,
                 "Foreground" => foreground = rgb,
                 _ => {
-                    if let Some(index) = section.strip_prefix("Color").and_then(|s| s.parse::<usize>().ok()) {
-                        if index < 16 {
-                            colors[index] = rgb;
+                    // Konsole 配色方案用 [Color0..Color7] 表示常规色、
+                    // [ColorNIntense] 表示对应的亮色（ANSI 8..15）。
+                    if let Some(rest) = section.strip_prefix("Color") {
+                        let (number, intense) = match rest.strip_suffix("Intense") {
+                            Some(number) => (number.parse::<usize>().ok(), true),
+                            None => (rest.parse::<usize>().ok(), false),
+                        };
+                        if let Some(number) = number {
+                            let index = if intense { number + 8 } else { number };
+                            if index < 16 {
+                                colors[index] = rgb;
+                            }
                         }
                     }
                 }
@@ -146,33 +155,57 @@ fn parse_scheme(source: &str) -> (Rgb, Rgb, [Rgb; 16]) {
     (background, foreground, colors)
 }
 
-pub fn scheme(id: &str) -> ColorScheme {
+fn scheme_by_id(id: &str) -> Option<ColorScheme> {
     for (key, _label, light_ui, source) in SOURCES {
         if key == id {
             let (background, foreground, colors) = parse_scheme(source);
             let cursor = if light_ui { Rgb::new(0, 0, 0) } else { foreground };
-            return ColorScheme {
+            return Some(ColorScheme {
                 light_ui,
                 background,
                 foreground,
                 colors,
                 cursor,
-            };
+            });
         }
     }
-    scheme("Light")
+    None
 }
 
-/// Custom theme file written by the settings dialog.
-pub fn custom_scheme() -> Option<ColorScheme> {
-    let path = crate::config::config_dir().join("custom-theme.conf");
+pub fn scheme(id: &str) -> ColorScheme {
+    // 未知 id 与原版 QTermWidget 一致退回默认深色。
+    scheme_by_id(id).unwrap_or_else(|| scheme("Dark"))
+}
+
+/// 原版自定义主题文件：`$XDG_CONFIG_HOME/deepin/deepin-terminal/customTheme.colorscheme`。
+#[allow(dead_code)] // M5 自定义主题编辑对话框使用
+pub fn custom_theme_path() -> std::path::PathBuf {
+    crate::config::config_dir().join("customTheme.colorscheme")
+}
+
+/// 从指定路径读取原版 customTheme.colorscheme（QSettings IniFormat）：
+/// `[Background]/[Foreground]/[ColorN]/[ColorNIntense]` 的 `Color=r, g, b`，
+/// 标题栏风格在 `[CustomTheme] TitleStyle=Dark|Light`。
+pub fn custom_scheme_from(path: &std::path::Path) -> Option<ColorScheme> {
     let text = std::fs::read_to_string(path).ok()?;
     let (background, foreground, colors) = parse_scheme(&text);
-    let light_ui = text
-        .lines()
-        .find(|l| l.trim_start().to_ascii_lowercase().starts_with("titlestyle="))
-        .map(|l| l.split_once('=').unwrap().1.trim().eq_ignore_ascii_case("light"))
-        .unwrap_or(false);
+    // 标题栏风格只认 [CustomTheme] TitleStyle，与原版 themeSetting->value 一致。
+    let mut section = String::new();
+    let mut light_ui = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = rest.trim().to_string();
+            continue;
+        }
+        if section == "CustomTheme" {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("TitleStyle") {
+                    light_ui = value.trim().eq_ignore_ascii_case("Light");
+                }
+            }
+        }
+    }
     Some(ColorScheme {
         light_ui,
         background,
@@ -182,16 +215,88 @@ pub fn custom_scheme() -> Option<ColorScheme> {
     })
 }
 
-pub fn resolve(theme: &str, expand_theme: &str) -> ColorScheme {
-    if expand_theme == "Custom Theme" {
-        if let Some(s) = custom_scheme() {
-            return s;
+/// 把配色写回原版 customTheme.colorscheme：只更新
+/// `[Background]/[Foreground]/[ColorN]/[ColorNIntense]` 的 `Color` 与
+/// `[CustomTheme] TitleStyle`，其余键与段落原样保留（原版 QSettings 仍可解析）。
+#[allow(dead_code)] // M5 自定义主题编辑对话框使用
+pub fn save_custom_scheme(path: &std::path::Path, scheme: &ColorScheme) -> std::io::Result<()> {
+    use std::collections::BTreeMap;
+
+    // QSettings 把 QStringList 写成逗号分隔、逗号后带空格。
+    let color = |rgb: Rgb| format!("{}, {}, {}", rgb.r, rgb.g, rgb.b);
+    let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for (section, entries) in crate::config::parse_ini_sections(&text) {
+            sections.insert(section, entries);
         }
     }
-    if !expand_theme.is_empty() && THEMES.contains(&expand_theme) {
-        return scheme(expand_theme);
+    let mut put = |section: &str, key: &str, value: String| {
+        let entries = sections.entry(section.to_string()).or_default();
+        crate::config::upsert_ini_entry(entries, key, value);
+    };
+    put("Background", "Color", color(scheme.background));
+    put("Foreground", "Color", color(scheme.foreground));
+    for index in 0..8 {
+        put(&format!("Color{index}"), "Color", color(scheme.colors[index]));
+        put(
+            &format!("Color{index}Intense"),
+            "Color",
+            color(scheme.colors[index + 8]),
+        );
     }
-    scheme(theme)
+    put(
+        "CustomTheme",
+        "TitleStyle",
+        if scheme.light_ui { "Light" } else { "Dark" }.to_string(),
+    );
+    crate::config::write_ini_sections_with(path, &sections, "=")
+}
+
+/// 原版主题解析（Settings 构造 + TermWidget::setColorScheme 语义）：
+/// - `expand_theme` 为空：`theme` 为 Light 时浅色，其它值（含未配置/损坏）一律深色；
+/// - `expand_theme` 是内置主题名：直接使用该内置主题；
+/// - `expand_theme` 是路径（原版选“自定义主题”时存 customTheme.colorscheme 绝对路径）：
+///   按 .colorscheme 文件加载，文件缺失/损坏时退回深色。
+pub fn resolve(theme: &str, expand_theme: &str) -> ColorScheme {
+    let expand = expand_theme.trim();
+    let custom = if !expand.is_empty() && scheme_by_id(expand).is_none() {
+        custom_scheme_from(std::path::Path::new(expand))
+    } else {
+        None
+    };
+    resolve_with(theme, expand_theme, custom)
+}
+
+pub fn resolve_with(
+    theme: &str,
+    expand_theme: &str,
+    custom: Option<ColorScheme>,
+) -> ColorScheme {
+    let expand = expand_theme.trim();
+    if expand.is_empty() {
+        // 原版 Settings 构造：colorScheme 非 Light 即按 Dark 处理。
+        return match theme.trim() {
+            "Light" => scheme("Light"),
+            _ => scheme("Dark"),
+        };
+    }
+    if let Some(scheme) = scheme_by_id(expand) {
+        return scheme;
+    }
+    custom.unwrap_or_else(|| scheme("Dark"))
+}
+
+/// 把主题菜单项映射为原版两个设置项：`theme`（标题栏/DTK 调色板）只存
+/// Light/Dark，内置主题与自定义主题写入 `expand_theme`。
+pub fn selection(id: &str) -> (&'static str, String) {
+    match id {
+        "Light" => ("Light", String::new()),
+        "Dark" => ("Dark", String::new()),
+        other => {
+            let light = scheme_by_id(other).map(|s| s.light_ui).unwrap_or(false);
+            (if light { "Light" } else { "Dark" }, other.to_string())
+        }
+    }
 }
 
 pub fn color_type(s: &ColorScheme) -> ColorType {

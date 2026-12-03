@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-03T15:16:50+08:00",
+  "updated": "2026-12-03T15:39:25+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -12,7 +12,8 @@
   "spec": "",
   "budget": {
     "max_rounds": 40,
-    "max_restarts": 3
+    "max_restarts": 3,
+    "used_rounds": 1
   },
   "milestones": [
     {
@@ -25,7 +26,7 @@
       "id": "M2",
       "title": "原版配置与数据兼容",
       "acceptance": "用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M3",
@@ -214,7 +215,7 @@
       "id": "T6",
       "title": "建立原版配置 fixtures 与兼容性测试骨架",
       "milestone": "M2",
-      "status": "doing",
+      "status": "done",
       "depends": [],
       "verify": {
         "type": "shell",
@@ -230,10 +231,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": "sess_de11347c-886c-45d2-9322-dde05838064f",
-      "claimed_at": "2026-12-03T15:11:08+08:00",
-      "result": null,
+      "attempts": 2,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:18+08:00",
       "updated": "2026-12-03T15:11:08+08:00"
     },
@@ -273,7 +277,7 @@
       "id": "T8",
       "title": "server-config.conf INI 分组与自定义命令配置双向兼容",
       "milestone": "M2",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T7"
       ],
@@ -291,10 +295,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:18+08:00",
       "updated": "2026-12-03T14:43:18+08:00"
     },
@@ -302,7 +309,7 @@
       "id": "T9",
       "title": "customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容",
       "milestone": "M2",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T7"
       ],
@@ -321,12 +328,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:18+08:00",
-      "updated": "2026-12-03T14:43:18+08:00"
+      "updated": "2026-12-03T15:26:12+08:00"
     },
     {
       "id": "T10",

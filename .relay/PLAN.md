@@ -20,7 +20,7 @@
 ## 里程碑
 
 - [x] M1 工程基线与 6.6.0 版本 —— 验收：git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。
-- [ ] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
+- [x] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
 - [ ] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
 - [ ] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
 - [ ] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
@@ -28,23 +28,24 @@
 - [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M2
-- 下一步精确动作：领取 T6，在 `tests/fixtures/` 放原版样本（`config.conf` 点号段+斜杠段、`server-config.conf` INI 分组、`command-config.conf`、`customTheme.colorscheme`、`wininfo-config.conf`），建 `config_compat` 测试骨架；随后 T7 →（T8/T9 可并行）串行推进。原版格式以 `~/work/repo/deepin-terminal/src/settings/settings.cpp`、`src/common/settingio.cpp`、`src/remotemanage/serverconfigmanager.cpp`、`src/views/customthemesettingdialog.cpp` 为准。
+- 当前里程碑：M3
+- 下一步精确动作：领取 T10，实现进程退出、自动关闭与 keep-open 语义（原版参考 `src/views/termwidget.cpp` 的 `termIsIdle`/`closeTerminal`、`src/views/termwidgetpage.cpp` 的 `closeTerm`/`runningTerminalCount`、`src/main/mainwindow.cpp` 的 `hasRunningProcesses` 与 `--keep-open`；先补 `exit_policy` 单测再改 `terminal.rs`/`app.rs`）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [ ] T6 建立原版配置 fixtures 与兼容性测试骨架（进行中）
+- [x] T6 建立原版配置 fixtures 与兼容性测试骨架
 - [x] T7 配置解析兼容 DSettings 点号段/斜杠段并保留未知键
-- [ ] T8 server-config.conf INI 分组与自定义命令配置双向兼容
-- [ ] T9 customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容
+- [x] T8 server-config.conf INI 分组与自定义命令配置双向兼容
+- [x] T9 customTheme.colorscheme/expand_theme 与 wininfo 窗口状态兼容
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
 - 2026-12-03 用户确认目标：功能完整 1:1（以 6.5.22 为基线）；应用版本从 6.6.0 起，不追平系统 6.5.40，不新增功能。
 - 2026-12-03 用户确认：要做原版配置/数据适配；缺失控件在 dtk-gpui 里补；项目纳入 git，先补工程基线再开发。
 - 2026-12-03 M1 完成：git 基线提交（f9b7629）、文档与 6.6.0 版本（4ac136c）、SPDX 头+零警告+check.sh（第三个提交）；门禁 `scripts/check.sh` 要求零警告、版本三处一致、构建产物不入库；SPDX 头统一为新文件 2026、hold 为 UnionTech Software Technology Co., Ltd.；`.relay/board.*` 为 relay.js 生成物不入库。
+- 2026-12-03 M2 完成：T6–T9 全部 done，16 个单测全过、`check.sh` 通过。配置兼容事实：`config.conf` 扁平段与 DSettings 点号段双读双写；`server-config.conf`/`command-config.conf` 原版 INI 分组；`customTheme.colorscheme` 读写 `[ColorN]/[ColorNIntense]`+`TitleStyle` 并保留未知键；`wininfo-config.conf` 用 `[General] window_width/window_height` 并保留 quake 等未知键。主题语义按原版：`theme` 仅 Light/Dark（其它值归一 Dark 并清空 expand），`expand_theme` 存内置主题名或 customTheme 绝对路径。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`

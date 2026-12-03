@@ -293,10 +293,18 @@ impl MainWindow {
             }
         });
 
+        // 原版把内置主题存进 expand_theme、Light/Dark 存进 theme，
+        // 菜单勾选以 expand_theme 优先。
+        let selected_theme = if settings.expand_theme.is_empty() {
+            settings.theme.as_str()
+        } else {
+            settings.expand_theme.as_str()
+        };
         let settings_theme = THEMES
             .iter()
-            .position(|t| *t == settings.theme)
-            .unwrap_or(0);
+            .position(|t| *t == selected_theme)
+            .or_else(|| THEMES.iter().position(|t| *t == settings.theme))
+            .unwrap_or(1);
         let mut this = Self {
             settings,
             scheme,
@@ -486,7 +494,10 @@ impl MainWindow {
     }
 
     fn set_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.settings.theme = id.to_string();
+        // 按原版键位持久化：theme 只存 Light/Dark，内置主题存 expand_theme。
+        let (title, expand_theme) = theme::selection(id);
+        self.settings.theme = title.to_string();
+        self.settings.expand_theme = expand_theme;
         self.scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
         self.settings_theme = THEMES.iter().position(|t| *t == id).unwrap_or(0);
         DtkTheme::set_color_type(cx, theme::color_type(&self.scheme));
@@ -533,7 +544,9 @@ impl MainWindow {
         self.settings.blurred_background = self.blur_background;
         self.settings.ctrl_scroll_zoom = self.ctrl_scroll_zoom;
         let theme_id = THEMES[self.settings_theme.min(THEMES.len() - 1)];
-        self.settings.theme = theme_id.to_string();
+        let (title, expand_theme) = theme::selection(theme_id);
+        self.settings.theme = title.to_string();
+        self.settings.expand_theme = expand_theme;
         self.scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
         DtkTheme::set_color_type(cx, theme::color_type(&self.scheme));
         let _ = self.settings.save();

@@ -6,7 +6,6 @@
 //! picked up when running this implementation.
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -218,13 +217,23 @@ impl Settings {
             m
         };
         let shell = store.get_or("advanced.shell", "default_shell", "$SHELL");
+        // 原版 Settings 构造：colorScheme 非 Light/Dark 时强制 Dark 并清空扩展主题
+        // （首次运行默认值 Linux、配置文件损坏都走这条路径）。
+        let raw_theme = store.get_or("basic.interface", "theme", "Dark");
+        let (theme, expand_theme) = match raw_theme.as_str() {
+            "Light" | "Dark" => (
+                raw_theme,
+                store.get_or("basic.interface", "expand_theme", ""),
+            ),
+            _ => ("Dark".to_string(), String::new()),
+        };
         Self {
             opacity: int("basic.interface", "opacity", 100),
             blurred_background: boolean("basic.interface", "blurred_background", false),
             font: store.get_or("basic.interface", "font", "Noto Sans Mono"),
             font_size: int("basic.interface", "font_size", 11),
-            theme: store.get_or("basic.interface", "theme", "Linux"),
-            expand_theme: store.get_or("basic.interface", "expand_theme", ""),
+            theme,
+            expand_theme,
             tab_title_format: store.get_or("basic.tab_title", "tab_title_format", "%w"),
             remote_tab_title_format: store
                 .get_or("basic.tab_title", "remote_tab_title_format", "%U%h"),
@@ -482,7 +491,7 @@ impl CommandConfig {
 /// 原版 SettingIO 用 0x01 转义分组名中的 '/'（BUG58747），读写两侧保持一致。
 const SECTION_SLASH: char = '\u{1}';
 
-fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+pub(crate) fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     let mut sections = Vec::new();
     let mut current: Option<(String, Vec<(String, String)>)> = None;
     for line in text.lines() {
@@ -519,6 +528,15 @@ fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
 }
 
 fn write_ini_sections(path: &Path, sections: &BTreeMap<String, Vec<(String, String)>>) {
+    // 自定义命令/远程管理用原版 SettingIO 的 `key = value` 风格。
+    let _ = write_ini_sections_with(path, sections, " = ");
+}
+
+pub(crate) fn write_ini_sections_with(
+    path: &Path,
+    sections: &BTreeMap<String, Vec<(String, String)>>,
+    separator: &str,
+) -> std::io::Result<()> {
     let mut out = String::new();
     for (index, (section, entries)) in sections.iter().enumerate() {
         if index > 0 {
@@ -529,19 +547,19 @@ fn write_ini_sections(path: &Path, sections: &BTreeMap<String, Vec<(String, Stri
         out.push_str("]\n");
         for (key, value) in entries {
             out.push_str(key);
-            out.push_str(" = ");
+            out.push_str(separator);
             out.push_str(value);
             out.push('\n');
         }
     }
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
-    let _ = fs::write(path, out);
+    fs::write(path, out)
 }
 
 /// Window geometry persisted across restarts.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct WindowState {
     pub width: f64,
     pub height: f64,
@@ -562,21 +580,70 @@ impl Default for WindowState {
 
 impl WindowState {
     fn path() -> PathBuf {
-        config_dir().join("window-state.json")
+        config_dir().join("wininfo-config.conf")
     }
 
+    /// 原版 wininfo-config.conf：QSettings INI，`[General] window_width/window_height`。
+    /// 原版不持久化窗口坐标，x/y 仅保留在内存中（M4 再评估）。
     pub fn load() -> Self {
-        let _ = fs::create_dir_all(config_dir());
-        fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        Self::load_from(&Self::path())
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let mut state = Self::default();
+        for (section, entries) in parse_ini_sections(&text) {
+            if !section.eq_ignore_ascii_case("General") {
+                continue;
+            }
+            for (key, value) in entries {
+                match key.as_str() {
+                    "window_width" => {
+                        if let Ok(width) = value.parse::<f64>() {
+                            if width > 0.0 {
+                                state.width = width;
+                            }
+                        }
+                    }
+                    "window_height" => {
+                        if let Ok(height) = value.parse::<f64>() {
+                            if height > 0.0 {
+                                state.height = height;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        state
     }
 
     pub fn save(&self) {
-        if let Ok(text) = serde_json::to_string(self) {
-            let _ = fs::write(Self::path(), text);
+        Self::save_to(self, &Self::path());
+    }
+
+    /// 读-改-写：保留原版写入的其他键（如 quake_window_Height）。
+    pub fn save_to(&self, path: &Path) {
+        let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        if let Ok(text) = fs::read_to_string(path) {
+            for (section, entries) in parse_ini_sections(&text) {
+                sections.insert(section, entries);
+            }
         }
+        let general = sections.entry("General".to_string()).or_default();
+        upsert_ini_entry(general, "window_width", (self.width.round() as i64).to_string());
+        upsert_ini_entry(general, "window_height", (self.height.round() as i64).to_string());
+        // wininfo-config.conf 由原版普通 QSettings 写出，风格是 `key=value`。
+        let _ = write_ini_sections_with(path, &sections, "=");
+    }
+}
+
+pub(crate) fn upsert_ini_entry(entries: &mut Vec<(String, String)>, key: &str, value: String) {
+    if let Some(entry) = entries.iter_mut().find(|(k, _)| k == key) {
+        entry.1 = value;
+    } else {
+        entries.push((key.to_string(), value));
     }
 }
 
@@ -833,5 +900,135 @@ mod server_config_tests {
         reloaded.commands.sort_by(|a, b| a.name.cmp(&b.name));
         expected.commands.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(reloaded, expected, "往返后命令与快捷键必须一致");
+    }
+}
+
+#[cfg(test)]
+mod theme_compat_tests {
+    //! customTheme.colorscheme / expand_theme / wininfo-config.conf 兼容测试。
+
+    use super::*;
+    use crate::theme::{self, Rgb};
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp");
+        fs::create_dir_all(&dir).expect("创建 target/tmp");
+        let path = dir.join(name);
+        let _ = fs::remove_file(&path);
+        path
+    }
+
+    #[test]
+    fn theme_compat_reads_original_custom_theme() {
+        let scheme =
+            theme::custom_scheme_from(&fixture("customTheme.colorscheme")).expect("自定义主题文件");
+        assert_eq!(scheme.background, Rgb::new(37, 37, 37));
+        assert_eq!(scheme.foreground, Rgb::new(0, 255, 0));
+        // ColorN 为常规色，ColorNIntense 为对应的 ANSI 亮色（8..15）
+        assert_eq!(scheme.colors[1], Rgb::new(178, 24, 24));
+        assert_eq!(scheme.colors[9], Rgb::new(255, 84, 84));
+        assert_eq!(scheme.colors[15], Rgb::new(242, 242, 242));
+        assert!(!scheme.light_ui, "[CustomTheme] TitleStyle=Dark 应识别为深色");
+    }
+
+    #[test]
+    fn theme_compat_resolves_custom_and_expand_theme() {
+        let custom_path = fixture("customTheme.colorscheme");
+        let custom = theme::custom_scheme_from(&custom_path).expect("自定义主题");
+
+        // 原版选“自定义主题”时 expand_theme 存的是 customTheme.colorscheme 绝对路径。
+        let resolved = theme::resolve_with(
+            "Dark",
+            custom_path.to_str().expect("fixture 路径"),
+            Some(custom),
+        );
+        assert_eq!(resolved.background, Rgb::new(37, 37, 37));
+        assert_eq!(resolved.colors[9], Rgb::new(255, 84, 84));
+
+        // 自定义主题文件缺失时退回深色（QTermWidget defaultColorScheme 语义）
+        let fallback = theme::resolve_with("Dark", "/nonexistent/customTheme.colorscheme", None);
+        assert_eq!(fallback.background, theme::scheme("Dark").background);
+
+        // expand_theme 为内置主题名时优先生效（原版 extendColorScheme 语义）
+        let expanded = theme::resolve_with("Light", "Theme4", None);
+        assert_eq!(expanded.background, theme::scheme("Theme4").background);
+
+        // expand_theme 为空时 theme 只认 Light/Dark，其它值按原版规则退回深色。
+        let plain = theme::resolve_with("Light", "", None);
+        assert_eq!(plain.background, theme::scheme("Light").background);
+        let invalid = theme::resolve_with("Linux", "", None);
+        assert_eq!(invalid.background, theme::scheme("Dark").background);
+    }
+
+    #[test]
+    fn theme_compat_selection_uses_original_keys() {
+        // theme 只存 Light/Dark；内置主题写 expand_theme。
+        assert_eq!(theme::selection("Light"), ("Light", String::new()));
+        assert_eq!(theme::selection("Dark"), ("Dark", String::new()));
+        assert_eq!(theme::selection("Theme4"), ("Dark", "Theme4".to_string()));
+        assert_eq!(theme::selection("Theme9"), ("Light", "Theme9".to_string()));
+    }
+
+    #[test]
+    fn theme_compat_writes_custom_theme_preserving_unknown_keys() {
+        let path = scratch("customTheme-roundtrip.colorscheme");
+        let mut source = fs::read_to_string(fixture("customTheme.colorscheme")).expect("读取 fixture");
+        source.push_str("\n[Unknown]\nKeep=1\n");
+        fs::write(&path, source).expect("写入样本");
+
+        let mut scheme = theme::custom_scheme_from(&path).expect("读取自定义主题");
+        scheme.background = Rgb::new(10, 20, 30);
+        scheme.colors[9] = Rgb::new(200, 100, 50);
+        theme::save_custom_scheme(&path, &scheme).expect("写回自定义主题");
+
+        let reloaded = theme::custom_scheme_from(&path).expect("重新读取");
+        assert_eq!(reloaded.background, Rgb::new(10, 20, 30));
+        assert_eq!(reloaded.colors[9], Rgb::new(200, 100, 50));
+        assert_eq!(reloaded.foreground, Rgb::new(0, 255, 0));
+
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        // 未知键/未知段必须保留，原版 QSettings 仍可解析
+        assert!(text.contains("[Unknown]"), "未知段必须保留：{text}");
+        assert!(text.contains("Keep=1"), "未知键必须保留：{text}");
+        assert!(text.contains("[CustomTheme]\nTitleStyle=Dark"), "标题栏风格必须保留：{text}");
+        assert!(text.contains("[Color2Intense]\nColor=133, 153, 0"));
+    }
+
+    #[test]
+    fn theme_compat_wininfo_roundtrip_preserves_unknown_keys() {
+        let path = scratch("wininfo-roundtrip.conf");
+        fs::write(
+            &path,
+            "[General]\nwindow_height=900\nwindow_width=1538\nquake_window_Height=300\n\n[QuakeMode]\nenabled=true\n",
+        )
+        .expect("写入样本");
+
+        let state = WindowState::load_from(&path);
+        assert_eq!(state.width, 1538.0);
+        assert_eq!(state.height, 900.0);
+
+        let updated = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            ..state
+        };
+        updated.save_to(&path);
+
+        let reloaded = WindowState::load_from(&path);
+        assert_eq!(reloaded.width, 1200.0);
+        assert_eq!(reloaded.height, 800.0);
+
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(text.contains("quake_window_Height=300"), "未知键必须保留：{text}");
+        assert!(text.contains("[QuakeMode]"), "未知段必须保留：{text}");
+        assert!(text.contains("enabled=true"));
+        assert!(text.contains("window_width=1200"));
     }
 }

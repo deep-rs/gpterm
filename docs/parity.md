@@ -17,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 1.1 | 主窗口创建、标题栏、菜单 | `src/main/mainwindow.cpp`、`src/views/titlebar.cpp` | `src/app.rs`、`src/main.rs` | 🟡 | 菜单项已有（新建窗口/自定义命令/远程管理/设置/主题/帮助/关于/退出） |
 | 1.2 | 窗口模式 normal/maximum/fullscreen/splitscreen | `mainwindow.cpp`、`utils.cpp` `parseCommandLine` | `src/main.rs`、`src/cli.rs` | 🟡 | 命令行 `-m` 未实现 |
-| 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState` | 🟡 | 字段与文件格式需对齐原版 |
+| 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState` | ✅ | 读写原版 `[General] window_width/window_height`，保留未知键（quake 等）；原版不持久化坐标 |
 | 1.4 | 多窗口管理、新窗口偏移 | `windowsmanager.cpp` | `src/app.rs` `open_new_window` | 🟡 | |
 | 1.5 | DBus 单实例、参数转发、服务接口 | `src/main/dbusmanager.cpp`、`service.cpp`、`terminalapplication.cpp` | — | ⬜ | M7 |
 | 1.6 | 雷神（quake）窗口 | `mainwindow.cpp`、`termwidgetpage.cpp` `slotQuake*` | — | ⬜ | M7 |
@@ -58,9 +58,9 @@
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog` | 🟡 | 现有字体/字号/历史/透明度/主题/光标/模糊/ctrl 缩放等子集 |
-| 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | 🟡 | **只认斜杠段，点号段读不到** → M2 |
+| 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | ✅ | 扁平段与点号段双读双写，未知键保留（config_compat 测试） |
 | 4.3 | 主题菜单：跟随系统/浅/深/10 内置/自定义 | `settings.cpp`、`views/customthemesettingdialog.cpp`、`themepreviewarea.cpp` | `src/theme.rs`、`src/app.rs` | 🟡 | 内置 10 套 + 自定义编辑/预览待对齐 |
-| 4.4 | 自定义主题文件 `customTheme.colorscheme` | `customthemesettingdialog.cpp`、`utils.cpp` `expand_theme` | `src/theme.rs` | 🟡 | **当前读 `custom-theme.conf`，不兼容** → M2 |
+| 4.4 | 自定义主题文件 `customTheme.colorscheme` | `customthemesettingdialog.cpp`、`utils.cpp` `expand_theme` | `src/theme.rs` | ✅ | 读写原版路径与格式（ColorN/ColorNIntense、CustomTheme/TitleStyle），亮色修正；编辑界面在 M5 |
 | 4.5 | 快捷键查看/修改/冲突检测/恢复默认 | `src/settings/shortcutmanager.cpp` | `src/keys.rs` | 🟡 | 匹配已实现；管理器 UI 待做 |
 | 4.6 | 设置项默认值与原版一致 | `settings.cpp` | `src/config.rs` `Settings::default` | 🟡 | 需逐项核对 |
 
@@ -71,9 +71,9 @@
 | 5.1 | 远程管理面板（分组、搜索、增删改） | `src/remotemanage/*` | `src/app.rs` `render_remote_dialog` | 🟡 | 现为简化对话框 |
 | 5.2 | 服务器字段（地址/用户/端口/密码/私钥/编码/分组） | `serverconfigoptdlg.cpp`、`groupconfigoptdlg.cpp` | `src/config.rs` | 🟡 | |
 | 5.3 | 连接与执行（ssh 参数拼装、密码注入） | `serverconfigmanager.cpp` | `src/app.rs` `connect_server` | 🟡 | |
-| 5.4 | `server-config.conf` INI 分组兼容 | `serverconfigmanager.cpp` | `src/config.rs` | 🟡 | **当前写 TOML，不兼容** → M2 |
+| 5.4 | `server-config.conf` INI 分组兼容 | `serverconfigmanager.cpp` | `src/config.rs` | ✅ | 原版分组 `user@host@port@name` 与全部键，旧三段分组兼容，含往返测试 |
 | 5.5 | 自定义命令面板（分组、搜索、增删改） | `src/customcommand/*` | `src/app.rs` `render_commands_dialog` | 🟡 | 现为简化对话框 |
-| 5.6 | `command-config.conf` 兼容 | `customcommandplugin.cpp` | `src/config.rs` | 🟡 | 格式待对齐 |
+| 5.6 | `command-config.conf` 兼容 | `customcommandplugin.cpp` | `src/config.rs` | ✅ | 原版分组（命令名）与 Command/Shortcut 键，含往返测试 |
 
 ## 六、系统集成 / 打包 / 其他
 
