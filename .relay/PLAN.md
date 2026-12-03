@@ -29,19 +29,13 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M4
-- 下一步精确动作：T15 已完成（字体选择器/字号/行高，见决策记录），M3 全部任务关闭。进入 M4：先领取 T16（TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单、内联重命名）与 T17（分屏/工作区四方向焦点与关闭语义）、T18（窗口模式与几何持久化）。**优先修分屏后窗格白屏**（parity 2.6，T14 验收发现，既有布局问题：新 shell 已启动、无 panic，窗格不绘制），它是 T17 的前置。原版参考：`src/views/tabbar.cpp`、`termwidgetpage.cpp`、`mainwindow.cpp`（`switchPage`/`focusNextChild`/`closeSplit`）。
+- 下一步精确动作：T16 已完成（TabBar 拖拽排序/拖出成新窗口/右键菜单/重命名，见决策记录）。下一步：**先修分屏后窗格白屏**（parity 2.6，T14 验收发现，既有布局问题：新 shell 已启动、无 panic，窗格不绘制），它是 T17 的前置；随后 T17（分屏/工作区四方向焦点与关闭语义）、T18（窗口模式与几何持久化）。原版参考：`src/views/termwidgetpage.cpp`、`mainwindow.cpp`（`switchPage`/`focusNextChild`/`closeSplit`）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T10 实现进程退出、自动关闭与 keep-open 语义
-- [x] T11 重写搜索：全历史匹配、上一个/下一个回滚定位与高亮
-- [x] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
-- [x] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
-- [x] T14 终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）
-- [x] T15 字体选择器与字体/字号/行高按原版规则生效
-- [ ] T16 TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名
+- [x] T16 TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名
 - [ ] T17 分屏/工作区四方向焦点与关闭语义对齐
 - [ ] T18 窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）
 
@@ -57,6 +51,7 @@
 - 2026-12-03 M3/T13 完成（dtk-gpui `a885b32` + 本仓 `5aa358e`）：dtk-gpui 新增 `widgets::window_effects`（X11 合成器=`_NET_WM_CM_Sn` 选择所有者、窗口特效=KDE/deepin 模糊 atom；Wayland 视为开启）；`effective_opacity` 特效关闭强制 100%，`sync_window_effects` 每帧同步 surface Blurred/Transparent/Opaque 并按设备像素写整窗 `_KDE_NET_WM_BLUR_BEHIND_REGION`，`ensure_watcher` 500ms 探测。应用侧主/新窗口都走 `App::open_window`（去掉 Root/WindowBorder 的 20px 边距与阴影），根容器按系统圆角裁切、透明时不铺底色；终端背景用 effective_opacity，canvas 不再叠加；设置项按 `hasComposite()` 显隐；modal 截断冒泡 + `dialog_field` 显式聚焦，修复点击 Input 不聚焦。39 项单测 + `check.sh`；Xvfb+kwin（llvmpipe、blurEnabled）实测 40/60% 真实透视与模糊、100% 不透明且清模糊区、取消模糊实时删属性、滑杆实时保存、杀掉合成器 500ms 内退化不透明并隐藏设置项。已知：X11 无合成器时按原版强制不透明；Wayland 行为未实机验证（不阻塞）。
 - 2026-12-03 M3/T14 完成（`7c5eece`）：右键菜单按原版 `TermWidget::addMenuActions` 逐项对齐（链接/邮箱热区→复制→粘贴→打开→在文件管理器中打开→横/纵分屏→关闭工作区/其他→新建标签页→全屏/退出全屏→查找→搜索子菜单→编码→自定义命令→远程管理→上传/下载→设置），分隔线、显隐与使能条件与原版一致；右键先 `setFocus` 并收起搜索栏（`showPlugin(NONE)`）；链接文案/`mailto:`/`http://` 补全、`dde-file-manager -n|--show-item`、`xdg-open`、搜索 URL 编码均对齐。关键修复：菜单动作不能在终端实体自己的 update 回调里同步派发（窗口侧会 read/update 同一 Terminal），改为先同步收菜单、下一帧在借用外调用 action handler——“关闭工作区”原会触发 `cannot read Terminal while it is already being updated` panic。50 项单测 + `check.sh`；Xvfb 实测无选区/有选区/链接/邮箱菜单、复制链接与邮箱、打开/文件管理器参数、搜索子菜单 URL、全屏与退出全屏、查找、设置、新建标签页、关闭工作区。已知：远端上传/下载仅入口（M7）；雷神模式隐藏全屏项未接入（M7）；分屏后窗格白屏为既有布局问题（M4，parity 2.6）。
 - 2026-12-04 M3/T15 完成（dtk-gpui `600a2b8` + 本仓 `d99c01c`，M3 关闭）：新增 `src/fonts.rs` 固化原版字体规则——默认 `Noto Sans Mono`/字号 11（5..50）、`QFont::setPointSize` 按 96 DPI `qRound(point*96/72)`、行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入；**坑：GPUI `descent()` 返回负数**，必须 `abs()`（首版行高 12 导致输出行重叠）。设置对话框字体改等宽下拉（白名单+REPCHAR 实测，dtk-gpui ComboBox 弹层改 `deferred` 绘制修遮挡）；默认字体不可用时仅未显式配置才回退系统 fixed 字体。Ctrl+滚轮/缩放只改终端显示 pointSize（越界忽略、不落盘），Ctrl+0 回设置字号；改字体保留缩放、改字号重置缩放；打开设置对话框重置临时控件。57 单测 + `check.sh`；Xvfb 实测字体切换（行高 20→17）、字号 5/11/16/50、Ctrl+滚轮后配置不变、Ctrl+0 像素级还原、重启持久化、弹层遮挡修复。已知：ComboBox 弹层无滚动（>10 项不可达，M5 随 DSettings 完整化处理）。
+- 2026-12-04 M4/T16 完成（dtk-gpui `6add2de` + 本仓 `8b94455`，手工 Xvfb 验收）：TabBar 全量对齐——(1) 拖拽排序走组件 `DragEnd::Reorder`，标签条 `mouse_down` 内 `window.prevent_default()` 让标题栏拖窗让位（否则拖标签先移动窗口），根节点 `on_mouse_move` 转发 `window_drag_update`；标签宽 clamp 110..450（原版 `minimumTabSizeHint/maximumTabSizeHint`）。(2) 拖出成新窗口：出条 10px 判 `DragEnd::Detach`，`MainWindow::new_with_tabs` 接管 Terminal 实体并重绑 action/exit/menu 回调，窗口原点=释放点，原窗口无标签则关闭且**不写被拖走窗口的几何**（`close_window_if_empty_impl(save_geometry=false)`）。(3) 右键菜单三项（关闭标签页/关闭其他标签页/重命名标题），单标签时禁用“关闭其他”；中键关闭；关闭有前台进程的标签先弹原版确认文案。(4) 重命名对话框：普通/远程两行格式 + 插入占位符菜单（7/5 项，zh_CN 原文），写每终端自定义格式；`src/titles.rs` 实现 `%n/%d/%D/%#/%u/%U/%h/%w` 展开与空标题兜底 `Terminal`，`%w` 从 cwd 改为 shell 标题（修 T10 遗留）。(5) **根因修复：自 M3 起标签条从未显示**——中间槽 wrapper 只有 `h(px)` 没有宽度，`TabBar` 的 `w_full()` 解析为 0；补 `.w_full()` 后恢复。(6) 标签条高度 40/32（原版 36/24），为容纳 32px 关闭按钮与原版 DTK 内边距，记差异。单测 61 项（+4 titles）、dtk-gpui 354 项（+2 tabbar）、`check.sh` 全过；Xvfb 实测右键菜单/重命名（含插入 `%#: %n - %d`）/多标签各自格式/排序/最窄最宽标签/拖出并保留会话/拖出最后一个标签关原窗/关闭其他/运行进程确认与确认关闭。已知差异：跨窗口拖入合并未实现（原版 `insertFromMimeData`）；标签溢出无左右滚动箭头；插入菜单在光标处追加而非替换全选。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`

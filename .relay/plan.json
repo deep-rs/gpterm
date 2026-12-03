@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T00:10:08+08:00",
+  "updated": "2026-12-04T01:41:00+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 12
+    "used_rounds": 13
   },
   "milestones": [
     {
@@ -525,7 +525,7 @@
       "id": "T16",
       "title": "TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T10"
       ],
@@ -549,7 +549,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:34+08:00",
-      "updated": "2026-12-03T14:43:34+08:00"
+      "updated": "2026-12-04T00:13:37+08:00"
     },
     {
       "id": "T17",
