@@ -21,15 +21,15 @@
 
 - [x] M1 工程基线与 6.6.0 版本 —— 验收：git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。
 - [x] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
-- [ ] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
+- [x] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
 - [ ] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
 - [ ] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
 - [ ] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
 - [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M3
-- 下一步精确动作：领取 T15，字体选择器与字体/字号/行高按原版规则生效。原版 `settings.cpp` 的字体设置（QFontComboBox + 字号）与 `TermWidget::setTermFont`/`setTermSize`：字体族/字号持久化到 `basic.interface.font`/`font_size`，行高按原版折算，变更实时作用到已开终端与新终端；当前设置对话框只有文本框，需要换成字体选择器并核对默认值。T14 已完成：右键菜单全项与动作对齐（链接/邮箱热区、文件管理器/打开参数、搜索子菜单、编码/上传下载入口），动作延迟到终端实体借用外修复 double-lease panic。M4 已知：分屏后窗格白屏待修（parity 2.6）。
+- 当前里程碑：M4
+- 下一步精确动作：T15 已完成（字体选择器/字号/行高，见决策记录），M3 全部任务关闭。进入 M4：先领取 T16（TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单、内联重命名）与 T17（分屏/工作区四方向焦点与关闭语义）、T18（窗口模式与几何持久化）。**优先修分屏后窗格白屏**（parity 2.6，T14 验收发现，既有布局问题：新 shell 已启动、无 panic，窗格不绘制），它是 T17 的前置。原版参考：`src/views/tabbar.cpp`、`termwidgetpage.cpp`、`mainwindow.cpp`（`switchPage`/`focusNextChild`/`closeSplit`）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
@@ -40,7 +40,10 @@
 - [x] T12 光标形状/闪烁/初始位置、历史行数动态调整与鼠标滚轮上报
 - [x] T13 不透明度与背景模糊真实生效（联动 dtk-gpui 窗口能力）
 - [x] T14 终端右键菜单全项对齐（打开/文件管理器/编码/上传下载入口等）
-- [ ] T15 字体选择器与字体/字号/行高按原版规则生效
+- [x] T15 字体选择器与字体/字号/行高按原版规则生效
+- [ ] T16 TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名
+- [ ] T17 分屏/工作区四方向焦点与关闭语义对齐
+- [ ] T18 窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -53,6 +56,7 @@
 - 2026-12-03 M3/T12 完成（`286bd8f`）：光标四形状 0..3 + DECSCUSR 覆盖（`TermConfig.default_cursor_style` + `Term::cursor_style()`）；闪烁 500ms 半周期、按键/焦点重置相位、失焦停闪且方块转描边；历史行数运行时经 `Term::set_options` 缩容；滚轮 3 行/格（gpui `Lines(3)`、方向修正）、程序鼠标模式上报 64/65（legacy+SGR）、备用屏幕模拟 Up/Down 并补 DECCKM SS3、Ctrl+滚轮仅焦点终端缩放、`scroll_on_key`。设置对话框临时状态改为从已保存配置初始化、光标形状改四选一。顺带修正 `Rgb::hsla`/`hsla_from` 把 RGB 当 HSL 的配色 bug。38 项单测 + `check.sh` 通过；Xvfb 实测四形状/闪烁/失焦/历史 5000→100/滚轮 3 行/less/64+65/ctrl 缩放。已知差异：负 history（原版=无限文件历史）按 0 处理；设置对话框 Input 点击不聚焦（穿透到终端，Tab 可用）留 M5。
 - 2026-12-03 M3/T13 完成（dtk-gpui `a885b32` + 本仓 `5aa358e`）：dtk-gpui 新增 `widgets::window_effects`（X11 合成器=`_NET_WM_CM_Sn` 选择所有者、窗口特效=KDE/deepin 模糊 atom；Wayland 视为开启）；`effective_opacity` 特效关闭强制 100%，`sync_window_effects` 每帧同步 surface Blurred/Transparent/Opaque 并按设备像素写整窗 `_KDE_NET_WM_BLUR_BEHIND_REGION`，`ensure_watcher` 500ms 探测。应用侧主/新窗口都走 `App::open_window`（去掉 Root/WindowBorder 的 20px 边距与阴影），根容器按系统圆角裁切、透明时不铺底色；终端背景用 effective_opacity，canvas 不再叠加；设置项按 `hasComposite()` 显隐；modal 截断冒泡 + `dialog_field` 显式聚焦，修复点击 Input 不聚焦。39 项单测 + `check.sh`；Xvfb+kwin（llvmpipe、blurEnabled）实测 40/60% 真实透视与模糊、100% 不透明且清模糊区、取消模糊实时删属性、滑杆实时保存、杀掉合成器 500ms 内退化不透明并隐藏设置项。已知：X11 无合成器时按原版强制不透明；Wayland 行为未实机验证（不阻塞）。
 - 2026-12-03 M3/T14 完成（`7c5eece`）：右键菜单按原版 `TermWidget::addMenuActions` 逐项对齐（链接/邮箱热区→复制→粘贴→打开→在文件管理器中打开→横/纵分屏→关闭工作区/其他→新建标签页→全屏/退出全屏→查找→搜索子菜单→编码→自定义命令→远程管理→上传/下载→设置），分隔线、显隐与使能条件与原版一致；右键先 `setFocus` 并收起搜索栏（`showPlugin(NONE)`）；链接文案/`mailto:`/`http://` 补全、`dde-file-manager -n|--show-item`、`xdg-open`、搜索 URL 编码均对齐。关键修复：菜单动作不能在终端实体自己的 update 回调里同步派发（窗口侧会 read/update 同一 Terminal），改为先同步收菜单、下一帧在借用外调用 action handler——“关闭工作区”原会触发 `cannot read Terminal while it is already being updated` panic。50 项单测 + `check.sh`；Xvfb 实测无选区/有选区/链接/邮箱菜单、复制链接与邮箱、打开/文件管理器参数、搜索子菜单 URL、全屏与退出全屏、查找、设置、新建标签页、关闭工作区。已知：远端上传/下载仅入口（M7）；雷神模式隐藏全屏项未接入（M7）；分屏后窗格白屏为既有布局问题（M4，parity 2.6）。
+- 2026-12-04 M3/T15 完成（dtk-gpui `600a2b8` + 本仓 `d99c01c`，M3 关闭）：新增 `src/fonts.rs` 固化原版字体规则——默认 `Noto Sans Mono`/字号 11（5..50）、`QFont::setPointSize` 按 96 DPI `qRound(point*96/72)`、行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入；**坑：GPUI `descent()` 返回负数**，必须 `abs()`（首版行高 12 导致输出行重叠）。设置对话框字体改等宽下拉（白名单+REPCHAR 实测，dtk-gpui ComboBox 弹层改 `deferred` 绘制修遮挡）；默认字体不可用时仅未显式配置才回退系统 fixed 字体。Ctrl+滚轮/缩放只改终端显示 pointSize（越界忽略、不落盘），Ctrl+0 回设置字号；改字体保留缩放、改字号重置缩放；打开设置对话框重置临时控件。57 单测 + `check.sh`；Xvfb 实测字体切换（行高 20→17）、字号 5/11/16/50、Ctrl+滚轮后配置不变、Ctrl+0 像素级还原、重启持久化、弹层遮挡修复。已知：ComboBox 弹层无滚动（>10 项不可达，M5 随 DSettings 完整化处理）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
