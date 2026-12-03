@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T01:41:00+08:00",
+  "updated": "2026-12-04T02:29:02+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 13
+    "used_rounds": 14
   },
   "milestones": [
     {
@@ -555,7 +555,7 @@
       "id": "T17",
       "title": "分屏/工作区四方向焦点与关闭语义对齐",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T16"
       ],
@@ -578,7 +578,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:34+08:00",
-      "updated": "2026-12-03T14:43:34+08:00"
+      "updated": "2026-12-04T01:47:54+08:00"
     },
     {
       "id": "T18",

@@ -29,14 +29,14 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M4
-- 下一步精确动作：T16 已完成（TabBar 拖拽排序/拖出成新窗口/右键菜单/重命名，见决策记录）。下一步：**先修分屏后窗格白屏**（parity 2.6，T14 验收发现，既有布局问题：新 shell 已启动、无 panic，窗格不绘制），它是 T17 的前置；随后 T17（分屏/工作区四方向焦点与关闭语义）、T18（窗口模式与几何持久化）。原版参考：`src/views/termwidgetpage.cpp`、`mainwindow.cpp`（`switchPage`/`focusNextChild`/`closeSplit`）。
+- 下一步精确动作：T17 已完成（分屏白屏修复、四方向焦点、关闭工作区语义，见决策记录）。下一步 **T18 窗口模式与几何持久化**：`mainwindow.cpp` `switchPage`、normal/maximum/fullscreen/splitscreen（`-m`）、`wininfo-config.conf` 几何（M2 已兼容读写）；手工验收用 Xvfb（`--display :181`，见 HANDOFF-011）。原版参考：`src/main/mainwindow.cpp`（`switchPage`/窗口状态/`updateMinHeight`）、`src/cli`。M4 收尾另需更新 `docs/parity.md` 1.2/2.8，并复查 T16/T17 已知差异（标签高度、分屏线不可拖动、跨窗拖入）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
 - [x] T16 TabBar 对齐：拖拽排序、拖出成新窗口、右键菜单与内联重命名
-- [ ] T17 分屏/工作区四方向焦点与关闭语义对齐
+- [x] T17 分屏/工作区四方向焦点与关闭语义对齐
 - [ ] T18 窗口模式与几何持久化对齐（normal/max/fullscreen/splitscreen）
 
 ## 决策与死路（追加式）
@@ -52,6 +52,7 @@
 - 2026-12-03 M3/T14 完成（`7c5eece`）：右键菜单按原版 `TermWidget::addMenuActions` 逐项对齐（链接/邮箱热区→复制→粘贴→打开→在文件管理器中打开→横/纵分屏→关闭工作区/其他→新建标签页→全屏/退出全屏→查找→搜索子菜单→编码→自定义命令→远程管理→上传/下载→设置），分隔线、显隐与使能条件与原版一致；右键先 `setFocus` 并收起搜索栏（`showPlugin(NONE)`）；链接文案/`mailto:`/`http://` 补全、`dde-file-manager -n|--show-item`、`xdg-open`、搜索 URL 编码均对齐。关键修复：菜单动作不能在终端实体自己的 update 回调里同步派发（窗口侧会 read/update 同一 Terminal），改为先同步收菜单、下一帧在借用外调用 action handler——“关闭工作区”原会触发 `cannot read Terminal while it is already being updated` panic。50 项单测 + `check.sh`；Xvfb 实测无选区/有选区/链接/邮箱菜单、复制链接与邮箱、打开/文件管理器参数、搜索子菜单 URL、全屏与退出全屏、查找、设置、新建标签页、关闭工作区。已知：远端上传/下载仅入口（M7）；雷神模式隐藏全屏项未接入（M7）；分屏后窗格白屏为既有布局问题（M4，parity 2.6）。
 - 2026-12-04 M3/T15 完成（dtk-gpui `600a2b8` + 本仓 `d99c01c`，M3 关闭）：新增 `src/fonts.rs` 固化原版字体规则——默认 `Noto Sans Mono`/字号 11（5..50）、`QFont::setPointSize` 按 96 DPI `qRound(point*96/72)`、行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入；**坑：GPUI `descent()` 返回负数**，必须 `abs()`（首版行高 12 导致输出行重叠）。设置对话框字体改等宽下拉（白名单+REPCHAR 实测，dtk-gpui ComboBox 弹层改 `deferred` 绘制修遮挡）；默认字体不可用时仅未显式配置才回退系统 fixed 字体。Ctrl+滚轮/缩放只改终端显示 pointSize（越界忽略、不落盘），Ctrl+0 回设置字号；改字体保留缩放、改字号重置缩放；打开设置对话框重置临时控件。57 单测 + `check.sh`；Xvfb 实测字体切换（行高 20→17）、字号 5/11/16/50、Ctrl+滚轮后配置不变、Ctrl+0 像素级还原、重启持久化、弹层遮挡修复。已知：ComboBox 弹层无滚动（>10 项不可达，M5 随 DSettings 完整化处理）。
 - 2026-12-04 M4/T16 完成（dtk-gpui `6add2de` + 本仓 `8b94455`，手工 Xvfb 验收）：TabBar 全量对齐——(1) 拖拽排序走组件 `DragEnd::Reorder`，标签条 `mouse_down` 内 `window.prevent_default()` 让标题栏拖窗让位（否则拖标签先移动窗口），根节点 `on_mouse_move` 转发 `window_drag_update`；标签宽 clamp 110..450（原版 `minimumTabSizeHint/maximumTabSizeHint`）。(2) 拖出成新窗口：出条 10px 判 `DragEnd::Detach`，`MainWindow::new_with_tabs` 接管 Terminal 实体并重绑 action/exit/menu 回调，窗口原点=释放点，原窗口无标签则关闭且**不写被拖走窗口的几何**（`close_window_if_empty_impl(save_geometry=false)`）。(3) 右键菜单三项（关闭标签页/关闭其他标签页/重命名标题），单标签时禁用“关闭其他”；中键关闭；关闭有前台进程的标签先弹原版确认文案。(4) 重命名对话框：普通/远程两行格式 + 插入占位符菜单（7/5 项，zh_CN 原文），写每终端自定义格式；`src/titles.rs` 实现 `%n/%d/%D/%#/%u/%U/%h/%w` 展开与空标题兜底 `Terminal`，`%w` 从 cwd 改为 shell 标题（修 T10 遗留）。(5) **根因修复：自 M3 起标签条从未显示**——中间槽 wrapper 只有 `h(px)` 没有宽度，`TabBar` 的 `w_full()` 解析为 0；补 `.w_full()` 后恢复。(6) 标签条高度 40/32（原版 36/24），为容纳 32px 关闭按钮与原版 DTK 内边距，记差异。单测 61 项（+4 titles）、dtk-gpui 354 项（+2 tabbar）、`check.sh` 全过；Xvfb 实测右键菜单/重命名（含插入 `%#: %n - %d`）/多标签各自格式/排序/最窄最宽标签/拖出并保留会话/拖出最后一个标签关原窗/关闭其他/运行进程确认与确认关闭。已知差异：跨窗口拖入合并未实现（原版 `insertFromMimeData`）；标签溢出无左右滚动箭头；插入菜单在光标处追加而非替换全选。
+- 2026-12-04 M4/T17 完成（本仓 `49fc484`，手工 Xvfb 验收）：分屏与工作区语义对齐——(1) **白屏根因**：`render_pane_node` 非叶分支 `div().flex_1()` 漏 `.flex()`，display 默认 Block，两个子窗格排成全宽×零高、同原点，整页只剩容器底色；补 `.flex()`。(2) 方向语义与菜单一致（横向=上下 / 纵向=左右）；第 1 层两向可分、第 2 层只能分与父分割器垂直的方向、第 3 层起禁止（`getTermLayer` + splitter 方向），总数按 `MAXWIDGETCOUNT`（每窗口近似）忽略；分屏线 1px 取 `DPalette::Highlight`。(3) 新分屏继承当前 `workingDirectory()`、`setCurrentTerminal` 语义成为活动窗格并聚焦；Tab 切换/新建分屏后焦点交还当前工作区，标签标题跟随活动窗格。(4) 四方向焦点按原版 `focusNavigation`：当前窗格边缘外 1px 探测点、树序首命中、`QRect::contains(QPoint)` 含边界、无命中不动（不环绕）。(5) 关闭语义按 `closeSplit`：多分屏只关当前（`hasRunningProcess` 时 count=1 原版文案确认）；最后终端等价关标签；关闭其他工作区只提示一次其他分屏运行进程数；收缩时 `replaceWidget` 提升兄弟子树并让 `findChild` 首个终端接管焦点；shell 自动退出走同一收缩路径。(6) **GPUI 坑**：Terminal 的 key/focus 回调在自身 update 内同步派发 TerminalAction，窗口侧读取同一实体触发 double-lease panic（`Terminal::new` 末尾 focus 即启动崩溃）；`bind_terminal_handlers` 统一 `window.defer` 派发，`adopt_tabs` 复用。(7) 拖出标签的新窗口补键盘焦点（原版 `show()` 语义）；重命名对话框关闭后归还焦点。67 项单测（+6：几何导航/layer 规则/树收缩）、`check.sh` 全过；Xvfb 实测左右/上下/2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随、Alt+Q 关闭（取消/确认/进程被杀/最后窗格关标签退出）、Ctrl+Shift+Q、菜单层级显隐、shell exit 自动收缩、拖出窗口内分屏。已知差异：分屏线不能拖动调比例（QSplitter handle 拖拽，M8 收口）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
