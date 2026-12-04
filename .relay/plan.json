@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T10:29:41+08:00",
+  "updated": "2026-12-04T11:16:26+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 25
+    "used_rounds": 26
   },
   "milestones": [
     {
@@ -644,7 +644,7 @@
       "id": "T20",
       "title": "快捷键管理器：查看/修改/冲突检测/恢复默认",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T19"
       ],
@@ -663,12 +663,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ""
+      },
       "created": "2026-12-03T14:43:35+08:00",
-      "updated": "2026-12-03T14:43:35+08:00"
+      "updated": "2026-12-04T10:31:25+08:00"
     },
     {
       "id": "T21",
