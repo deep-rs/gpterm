@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T03:13:22+08:00",
+  "updated": "2026-12-04T10:29:41+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 15
+    "used_rounds": 25
   },
   "milestones": [
     {
@@ -614,7 +614,7 @@
       "id": "T19",
       "title": "DSettingsDialog 等价设置界面：补齐全部设置项与布局",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T2"
       ],
@@ -633,12 +633,12 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 9,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:35+08:00",
-      "updated": "2026-12-03T14:43:35+08:00"
+      "updated": "2026-12-04T09:23:36+08:00"
     },
     {
       "id": "T20",
