@@ -57,12 +57,12 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog` | 🟡 | 现有字体（等宽下拉）/字号/历史/透明度/主题/光标/模糊/ctrl 缩放等子集；打开时从已保存配置重置临时控件（取消编辑不残留）。其余 DSettings 项待 M5 |
+| 4.1 | 设置对话框全部设置项 | `src/settings/settings.cpp` | `src/app.rs` `render_settings_dialog`、`src/settings_ui.rs` | ✅ | T19：按原版 DSettingsDialog 复刻——无确定/取消，**修改即时生效并写盘**；文本框 Enter/失焦/关闭对话框时提交；190px 导航（一级/二级分组，选中高亮，点击滚动定位）+ 可滚动内容区（分组标题 + 分隔线、DBackgroundGroup 行容器）；覆盖 `default-config.json` 全部 30 项：主题/字体/字号/透明度/模糊（按 `hasComposite()` 显隐）/光标形状/闪烁/选中复制/设置光标位置/标签标题格式（含插入菜单）/滚动开关/ctrl 缩放/历史/特殊字符/Shell（读 `/etc/shells`）/窗口启动模式/雷神隐藏/动画速度/ctrl flow/debuginfod 开关与 URL（URL 行跟随开关显隐）/快捷键只读列表；底部“恢复默认”= 原版 `settings->reset()` 全量重置。单测 `settings_ui_covers_every_default_config_option` 双向覆盖 default-config；Xvfb+kwin 实测各控件即时落盘、显隐重排、恢复默认、关闭提交与重启持久化。快捷键编辑/冲突检测留 4.5 |
 | 4.2 | 设置持久化到 `config.conf`（DSettings 段） | `settings.cpp`、`common/settingio.cpp` | `src/config.rs` | ✅ | 扁平段与点号段双读双写，未知键保留（config_compat 测试）；`font`/`font_size` 按原版键名写回 |
 | 4.3 | 主题菜单：跟随系统/浅/深/10 内置/自定义 | `settings.cpp`、`views/customthemesettingdialog.cpp`、`themepreviewarea.cpp` | `src/theme.rs`、`src/app.rs` | 🟡 | 内置 10 套 + 自定义编辑/预览待对齐 |
 | 4.4 | 自定义主题文件 `customTheme.colorscheme` | `customthemesettingdialog.cpp`、`utils.cpp` `expand_theme` | `src/theme.rs` | ✅ | 读写原版路径与格式（ColorN/ColorNIntense、CustomTheme/TitleStyle），亮色修正；编辑界面在 M5 |
 | 4.5 | 快捷键查看/修改/冲突检测/恢复默认 | `src/settings/shortcutmanager.cpp` | `src/keys.rs` | 🟡 | 匹配已实现；管理器 UI 待做 |
-| 4.6 | 设置项默认值与原版一致 | `settings.cpp` | `src/config.rs` `Settings::default` | 🟡 | 字体 `Noto Sans Mono`/字号 11（5..50）已对齐（T15，默认字体不可用时回退系统 fixed 字体）；其余项待逐项核对 |
+| 4.6 | 设置项默认值与原版一致 | `settings.cpp`、`default-config.json` | `src/config.rs` `Settings::default`、`defaults` | ✅ | T19：逐项对齐原版 `default-config.json`——透明度 100/模糊关、标签标题 `%w`/`%U%h`、光标形状 0（方块）与闪烁、选中即复制、不设置光标位置、历史 5000、`scroll_on_key/output`、Ctrl 滚轮缩放、`opacity_on_ctrl_shift_updown`、启动模式 normal、雷神隐藏关/动画 9、Shell `$SHELL`、ctrl flow 关、debuginfod 开（默认 URL）、快捷键表（含原版拼写 `horionzal_split`）；`settings_ui_defaults_match_default_config` 与 `config_compat_settings_roundtrip_all_options` 校验；字体默认（T15）不变 |
 
 ## 五、远程管理与自定义命令
 

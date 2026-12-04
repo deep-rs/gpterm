@@ -1,0 +1,626 @@
+// SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 原版 DSettingsDialog 的分组/选项描述与几何模型。
+//!
+//! 对照基线 6.5.22：
+//! - `src/assets/other/default-config.json`：分组、键、类型、默认值、显隐；
+//! - `src/settings/settings_translation.cpp` 与
+//!   `translations/deepin-terminal_zh_CN.ts`：中文文案；
+//! - dtkwidget `private/settings/content.cpp`：内容区布局（顶级分组标题 +
+//!   子分组标题 + 每项一行：标签 2/5、控件 3/5）、底部“恢复默认”；
+//! - dtkwidget `private/settings/navigation.cpp`：190px 侧栏列出
+//!   顶级/二级分组，选中后滚动到对应标题。
+//!
+//! 本模块只放“与 GPUI 无关”的静态描述与高度计算，便于单测覆盖
+//! default-config.json 的全部选项；渲染在 `app.rs`。
+
+/// 原版 `Navigation` 固定宽 190（navigation.cpp `setFixedWidth(190)`）。
+pub const NAV_WIDTH: f32 = 190.0;
+/// 对话框卡片宽/高：原版 `setMinimumWidth(680)` + 常用尺寸取整。
+pub const DIALOG_WIDTH: f32 = 760.0;
+pub const DIALOG_HEIGHT: f32 = 560.0;
+/// 标题栏：原版 DSettingsDialog 顶部 DTitlebar 为 40px。
+pub const HEADER_HEIGHT: f32 = 40.0;
+/// 内容区左右边距（rightFrame 10 + contentFrame 右 10）。
+pub const CONTENT_MARGIN: f32 = 10.0;
+/// 顶级分组标题（ContentTitle T4 Medium）行高。
+pub const TITLE_L1_HEIGHT: f32 = 40.0;
+/// 子分组标题（T5 Medium）行高。
+pub const TITLE_L2_HEIGHT: f32 = 28.0;
+/// 一行设置项的高度（控件 24 + 上下各 6 + 余量）。
+pub const ROW_HEIGHT: f32 = 40.0;
+/// 分组之间的留白（content.cpp 每组末尾有 20px spacer，这里取紧凑值）。
+pub const GROUP_GAP: f32 = 8.0;
+/// 底部“恢复默认”区块高度（30px 上边距 + 按钮）。
+pub const RESET_HEIGHT: f32 = 64.0;
+/// 底部按钮宽度上限（content.cpp `setMaximumWidth(300)`）。
+pub const RESET_MAX_WIDTH: f32 = 300.0;
+
+/// 设置项控件类型（与原版 `type`/自定义 widget 一一对应）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// `slider`：`Dtk::Widget::DSlider`，20..100。
+    OpacitySlider,
+    /// `checkbox`：文字就是行标题。
+    Checkbox,
+    /// `fontcombobox`：等宽字体下拉。
+    FontCombo,
+    /// `spinbutton`：数值输入（NewDspinBox）。
+    Spin { min: i32, max: i32, step: i32 },
+    /// `tabformatedit` / `remotetabformatedit`：标题格式 + 插入菜单。
+    TabTitle { remote: bool },
+    /// `shortcut`：KeySequenceEdit（T20 接线编辑/冲突检测）。
+    Shortcut,
+    /// `buttongroup`：光标形状四选一。
+    CursorShape,
+    /// `lineedit`：普通文本输入。
+    LineEdit,
+    /// `combobox`：`advanced.window.use_on_starting`。
+    WindowModeCombo,
+    /// `shellconfigcombox`：/etc/shells 下拉。
+    ShellCombo,
+    /// `valslider`：雷神窗口动画速度（档位 2..=9，每档 50ms）。
+    QuakeSlider,
+}
+
+/// 一个设置项。
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    /// DSettings 键（`<group>.<subgroup>.<option>`）。
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: RowKind,
+}
+
+/// 子分组（界面/标签标题/终端/标签页/其他/光标/滚动/窗口/Shell/Debuginfod）。
+#[derive(Clone, Copy, Debug)]
+pub struct Subgroup {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub rows: &'static [Row],
+}
+
+/// 顶级分组（基础设置/快捷键/高级设置）。
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub subgroups: &'static [Subgroup],
+}
+
+const fn row(key: &'static str, label: &'static str, kind: RowKind) -> Row {
+    Row { key, label, kind }
+}
+
+/// 快捷键行（默认值在 `config::defaults::SHORTCUTS`）。
+const fn shortcut(key: &'static str, label: &'static str) -> Row {
+    row(key, label, RowKind::Shortcut)
+}
+
+/// 原版 default-config.json 的完整分组/选项表（顺序一致）。
+pub const GROUPS: &[Group] = &[
+    Group {
+        key: "basic",
+        label: "基础设置",
+        subgroups: &[
+            Subgroup {
+                key: "basic.interface",
+                label: "界面",
+                rows: &[
+                    row("basic.interface.opacity", "透明度", RowKind::OpacitySlider),
+                    row(
+                        "basic.interface.blurred_background",
+                        "背景模糊",
+                        RowKind::Checkbox,
+                    ),
+                    row("basic.interface.font", "字体", RowKind::FontCombo),
+                    row(
+                        "basic.interface.font_size",
+                        "字体大小",
+                        RowKind::Spin {
+                            min: 5,
+                            max: 50,
+                            step: 1,
+                        },
+                    ),
+                ],
+            },
+            Subgroup {
+                key: "basic.tab_title",
+                label: "标签标题",
+                rows: &[
+                    row(
+                        "basic.tab_title.tab_title_format",
+                        "标签标题格式",
+                        RowKind::TabTitle { remote: false },
+                    ),
+                    row(
+                        "basic.tab_title.remote_tab_title_format",
+                        "远程标签标题格式",
+                        RowKind::TabTitle { remote: true },
+                    ),
+                ],
+            },
+        ],
+    },
+    Group {
+        key: "shortcuts",
+        label: "快捷键",
+        subgroups: &[
+            Subgroup {
+                key: "shortcuts.terminal",
+                label: "终端",
+                rows: &[
+                    shortcut("shortcuts.terminal.copy", "复制"),
+                    shortcut("shortcuts.terminal.paste", "粘贴"),
+                    shortcut("shortcuts.terminal.find", "查找"),
+                    shortcut("shortcuts.terminal.zoom_in", "放大"),
+                    shortcut("shortcuts.terminal.zoom_out", "缩小"),
+                    shortcut("shortcuts.terminal.default_size", "默认大小"),
+                    shortcut("shortcuts.terminal.select_all", "全选"),
+                ],
+            },
+            Subgroup {
+                key: "shortcuts.tab",
+                label: "标签页",
+                rows: &[
+                    shortcut("shortcuts.tab.new_tab", "新建标签页"),
+                    shortcut("shortcuts.tab.close_tab", "关闭标签页"),
+                    shortcut("shortcuts.tab.close_other_tabs", "关闭其他标签页"),
+                    shortcut("shortcuts.tab.previous_tab", "上一个标签页"),
+                    shortcut("shortcuts.tab.next_tab", "下一个标签页"),
+                    shortcut("shortcuts.tab.vertical_split", "纵向分屏"),
+                    shortcut("shortcuts.tab.horionzal_split", "横向分屏"),
+                    shortcut("shortcuts.tab.select_upper_workspace", "选择上面的工作区"),
+                    shortcut("shortcuts.tab.select_lower_workspace", "选择下面的工作区"),
+                    shortcut("shortcuts.tab.select_left_workspace", "选择左边的工作区"),
+                    shortcut("shortcuts.tab.select_right_workspace", "选择右边的工作区"),
+                    shortcut("shortcuts.tab.close_workspace", "关闭工作区"),
+                    shortcut("shortcuts.tab.close_other_workspaces", "关闭其他工作区"),
+                    shortcut("shortcuts.tab.switch_label_win_1", "切换到标签 1"),
+                    shortcut("shortcuts.tab.switch_label_win_2", "切换到标签 2"),
+                    shortcut("shortcuts.tab.switch_label_win_3", "切换到标签 3"),
+                    shortcut("shortcuts.tab.switch_label_win_4", "切换到标签 4"),
+                    shortcut("shortcuts.tab.switch_label_win_5", "切换到标签 5"),
+                    shortcut("shortcuts.tab.switch_label_win_6", "切换到标签 6"),
+                    shortcut("shortcuts.tab.switch_label_win_7", "切换到标签 7"),
+                    shortcut("shortcuts.tab.switch_label_win_8", "切换到标签 8"),
+                    shortcut("shortcuts.tab.switch_label_win_9", "切换到标签 9"),
+                ],
+            },
+            Subgroup {
+                key: "shortcuts.advanced",
+                label: "其他",
+                rows: &[
+                    shortcut("shortcuts.advanced.switch_fullscreen", "全屏"),
+                    shortcut("shortcuts.advanced.rename_title", "重命名标题"),
+                    shortcut("shortcuts.advanced.custom_command", "自定义命令"),
+                    shortcut("shortcuts.advanced.remote_management", "远程管理"),
+                ],
+            },
+        ],
+    },
+    Group {
+        key: "advanced",
+        label: "高级设置",
+        subgroups: &[
+            Subgroup {
+                key: "advanced.cursor",
+                label: "光标",
+                rows: &[
+                    row(
+                        "advanced.cursor.cursor_shape",
+                        "光标风格",
+                        RowKind::CursorShape,
+                    ),
+                    row(
+                        "advanced.cursor.include_special_characters_in_double_click_selections",
+                        "在双击选择中包含特殊字符",
+                        RowKind::LineEdit,
+                    ),
+                    row(
+                        "advanced.cursor.cursor_blink",
+                        "光标闪烁",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.cursor.auto_copy_selection",
+                        "选中文字时自动复制到剪切板",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.cursor.set_cursor_position",
+                        "允许通过 Ctrl + 鼠标左键点击设置光标位置",
+                        RowKind::Checkbox,
+                    ),
+                ],
+            },
+            Subgroup {
+                key: "advanced.scroll",
+                label: "滚动",
+                rows: &[
+                    row(
+                        "advanced.scroll.history_size",
+                        "历史记录大小",
+                        RowKind::Spin {
+                            min: 1000,
+                            max: 10000,
+                            step: 100,
+                        },
+                    ),
+                    row(
+                        "advanced.scroll.scroll_on_key",
+                        "按键时滚动",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.scroll.scroll_on_output",
+                        "输出时滚动",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.scroll.zoom_on_ctrl_scrollwheel",
+                        "允许通过 Ctrl+滚轮缩放文本大小",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.scroll.opacity_on_ctrl_shift_updown",
+                        "允许通过 Ctrl+Shift+Up/Down 调整透明度",
+                        RowKind::Checkbox,
+                    ),
+                ],
+            },
+            Subgroup {
+                key: "advanced.window",
+                label: "窗口",
+                rows: &[
+                    row(
+                        "advanced.window.use_on_starting",
+                        "启动时使用",
+                        RowKind::WindowModeCombo,
+                    ),
+                    row(
+                        "advanced.window.auto_hide_raytheon_window",
+                        "丢失焦点后隐藏雷神窗口",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.window.quake_window_animation_duration",
+                        "雷神窗口动画速度",
+                        RowKind::QuakeSlider,
+                    ),
+                ],
+            },
+            Subgroup {
+                key: "advanced.shell",
+                label: "Shell",
+                rows: &[
+                    row(
+                        "advanced.shell.default_shell",
+                        "Shell 配置",
+                        RowKind::ShellCombo,
+                    ),
+                    row(
+                        "advanced.shell.enable_ctrl_flow",
+                        "禁用 Ctrl+S 和 Ctrl+Q 控制",
+                        RowKind::Checkbox,
+                    ),
+                ],
+            },
+            Subgroup {
+                key: "advanced.debuginfod",
+                label: "Debuginfod",
+                rows: &[
+                    row(
+                        "advanced.debuginfod.enable_debuginfod",
+                        "提供调试信息资源的 HTTP 文件服务器",
+                        RowKind::Checkbox,
+                    ),
+                    row(
+                        "advanced.debuginfod.debuginfod_urls",
+                        "debuginfod URLs",
+                        RowKind::LineEdit,
+                    ),
+                ],
+            },
+        ],
+    },
+];
+
+/// 原版 `advanced.window.use_on_starting` 的 combobox items（settings.cpp）：
+/// keys 与中文 values 一一对应。
+pub const WINDOW_MODE_ITEMS: &[(&str, &str)] = &[
+    ("window_normal", "正常窗口"),
+    ("split_screen", "分屏"),
+    ("window_maximum", "最大化"),
+    ("fullscreen", "全屏"),
+];
+
+/// 光标形状 buttongroup（default-config.json `items`，无语义翻译）。
+pub const CURSOR_SHAPE_GLYPHS: [&str; 4] = ["▐", "_", "|", "▂"];
+
+/// 可见性条件：原版按 `hasComposite()` 隐藏透明度/背景模糊；debuginfod URLs
+/// 跟随 enable_debuginfod（service.cpp showHide* 函数）。
+#[derive(Clone, Copy, Debug)]
+pub struct Visibility {
+    pub composite: bool,
+    pub debuginfod_urls: bool,
+}
+
+impl Visibility {
+    fn row_visible(&self, row: &Row) -> bool {
+        match row.kind {
+            RowKind::OpacitySlider => self.composite,
+            RowKind::Checkbox if row.key == "basic.interface.blurred_background" => {
+                self.composite
+            }
+            RowKind::LineEdit if row.key == "advanced.debuginfod.debuginfod_urls" => {
+                self.debuginfod_urls
+            }
+            _ => true,
+        }
+    }
+}
+
+/// 侧栏/滚动定位条目（顶级与二级分组）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavEntry {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// 1 = 顶级分组，2 = 子分组。
+    pub level: u8,
+    /// 内容区 y 偏移（滚动目标）。
+    pub offset: f32,
+}
+
+/// 子分组布局。
+#[derive(Clone, Debug)]
+pub struct SubgroupLayout {
+    pub subgroup: &'static Subgroup,
+    pub height: f32,
+    pub rows: Vec<&'static Row>,
+}
+
+/// 顶级分组布局。
+#[derive(Clone, Debug)]
+pub struct GroupLayout {
+    pub group: &'static Group,
+    pub height: f32,
+    pub subgroups: Vec<SubgroupLayout>,
+}
+
+/// 内容区整体布局。
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub groups: Vec<GroupLayout>,
+    pub nav: Vec<NavEntry>,
+    pub total_height: f32,
+}
+
+/// 按内容构建布局；`visible` 控制隐藏项是否占位。
+pub fn layout(visible: Visibility) -> Layout {
+    let mut groups = Vec::new();
+    let mut nav = Vec::new();
+    let mut y = 0.0f32;
+    for group in GROUPS {
+        let group_offset = y;
+        nav.push(NavEntry {
+            key: group.key,
+            label: group.label,
+            level: 1,
+            offset: group_offset,
+        });
+        y += TITLE_L1_HEIGHT;
+        let mut subgroups = Vec::new();
+        for subgroup in group.subgroups {
+            nav.push(NavEntry {
+                key: subgroup.key,
+                label: subgroup.label,
+                level: 2,
+                offset: y,
+            });
+            y += TITLE_L2_HEIGHT;
+            let rows: Vec<&'static Row> = subgroup
+                .rows
+                .iter()
+                .filter(|row| visible.row_visible(row))
+                .collect();
+            y += rows.len() as f32 * ROW_HEIGHT;
+            subgroups.push(SubgroupLayout {
+                subgroup,
+                height: TITLE_L2_HEIGHT + rows.len() as f32 * ROW_HEIGHT,
+                rows,
+            });
+        }
+        let height = y - group_offset + GROUP_GAP;
+        y += GROUP_GAP;
+        groups.push(GroupLayout {
+            group,
+            height,
+            subgroups,
+        });
+    }
+    y += RESET_HEIGHT;
+    Layout {
+        groups,
+        nav,
+        total_height: y,
+    }
+}
+
+/// 侧栏当前高亮项：按内容滚动偏移落在哪个分组标题之前判断。
+pub fn nav_index_for_offset(layout: &Layout, offset: f32) -> usize {
+    let mut current = 0;
+    for (index, entry) in layout.nav.iter().enumerate() {
+        if entry.offset <= offset + 1.0 {
+            current = index;
+        } else {
+            break;
+        }
+    }
+    current
+}
+
+/// 所有会写进 `config.conf` 的 DSettings 键（`hide` 的主题项也列在这里，
+/// 供覆盖测试确认原版 JSON 的每个 option 都有落点）。
+#[cfg(test)]
+pub fn all_option_keys() -> Vec<&'static str> {
+    let mut keys = vec![
+        "basic.interface.theme",
+        "basic.interface.expand_theme",
+        "shortcuts.advanced.display_shortcuts",
+    ];
+    for group in GROUPS {
+        for subgroup in group.subgroups {
+            for row in subgroup.rows {
+                keys.push(row.key);
+            }
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_config() -> serde_json::Value {
+        let text = include_str!("../assets/default-config.json");
+        serde_json::from_str(text).expect("解析原版 default-config.json")
+    }
+
+    /// 递归收集 JSON 里所有 option 的完整键。
+    fn json_keys(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+        let key = value
+            .get("key")
+            .and_then(|k| k.as_str())
+            .unwrap_or_default();
+        let path = if prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if let Some(options) = value.get("options").and_then(|o| o.as_array()) {
+            for option in options {
+                let option_key = option
+                    .get("key")
+                    .and_then(|k| k.as_str())
+                    .unwrap_or_default();
+                out.push(format!("{path}.{option_key}"));
+            }
+        }
+        if let Some(groups) = value.get("groups").and_then(|g| g.as_array()) {
+            for group in groups {
+                json_keys(group, &path, out);
+            }
+        }
+    }
+
+    #[test]
+    fn settings_ui_covers_every_default_config_option() {
+        let json = default_config();
+        let mut keys = Vec::new();
+        json_keys(&json, "", &mut keys);
+        assert!(!keys.is_empty(), "default-config.json 应包含设置项");
+        let ui = all_option_keys();
+        let mut missing: Vec<&str> = keys
+            .iter()
+            .map(|k| k.as_str())
+            .filter(|key| !ui.contains(key))
+            .collect();
+        missing.sort();
+        assert!(missing.is_empty(), "界面缺少设置项: {missing:?}");
+        // 反向：界面里不应出现 JSON 没有的键。
+        let mut extra: Vec<&str> = ui
+            .iter()
+            .copied()
+            .filter(|key| !keys.iter().any(|k| k == key))
+            .collect();
+        extra.sort();
+        assert!(extra.is_empty(), "界面存在 JSON 之外的键: {extra:?}");
+    }
+
+    #[test]
+    fn settings_ui_defaults_match_default_config() {
+        let json = default_config();
+        assert_eq!(json["groups"][0]["groups"][0]["options"][0]["default"], 100);
+        assert_eq!(
+            json["groups"][0]["groups"][0]["options"][1]["default"],
+            "false"
+        );
+        assert_eq!(
+            json["groups"][0]["groups"][0]["options"][2]["default"],
+            "Noto Sans Mono"
+        );
+        assert_eq!(json["groups"][0]["groups"][0]["options"][3]["default"], 11);
+        assert_eq!(
+            json["groups"][0]["groups"][1]["options"][0]["default"],
+            "%w"
+        );
+        assert_eq!(
+            json["groups"][0]["groups"][1]["options"][1]["default"],
+            "%U%h"
+        );
+        // 默认值常量与 JSON 一致。
+        assert_eq!(crate::config::defaults::OPACITY, 100);
+        assert_eq!(crate::fonts::DEFAULT_FONT_SIZE, 11);
+        assert_eq!(crate::config::defaults::TAB_TITLE_FORMAT, "%w");
+        assert_eq!(crate::config::defaults::SPECIAL_CHARACTERS, ":@-./_~");
+        assert_eq!(crate::config::defaults::HISTORY_SIZE, 5000);
+        assert_eq!(crate::config::defaults::QUAKE_ANIMATION_DURATION, 9);
+        assert_eq!(
+            crate::config::defaults::DEBUGINFOD_URLS,
+            "https://debuginfod.deepin.com"
+        );
+    }
+
+    #[test]
+    fn settings_ui_layout_skips_hidden_rows() {
+        let full = layout(Visibility {
+            composite: true,
+            debuginfod_urls: true,
+        });
+        let no_effects = layout(Visibility {
+            composite: false,
+            debuginfod_urls: false,
+        });
+        // 无合成器少两项（透明度/背景模糊）；关闭 debuginfod 少 URLs 一项。
+        assert_eq!(
+            full.total_height - no_effects.total_height,
+            3.0 * ROW_HEIGHT
+        );
+        // 导航顺序：基础设置/界面/标签标题/快捷键/终端/标签页/其他/高级设置/…
+        assert_eq!(full.nav[0].key, "basic");
+        assert_eq!(full.nav[0].level, 1);
+        assert_eq!(full.nav[1].key, "basic.interface");
+        assert_eq!(full.nav[1].level, 2);
+        assert_eq!(full.nav[2].key, "basic.tab_title");
+        assert_eq!(full.nav[3].key, "shortcuts");
+        assert_eq!(full.nav.last().unwrap().key, "advanced.debuginfod");
+        // 偏移严格递增。
+        assert!(full.nav.windows(2).all(|w| w[0].offset < w[1].offset));
+    }
+
+    #[test]
+    fn settings_ui_nav_lookup_uses_offsets() {
+        let layout = layout(Visibility {
+            composite: true,
+            debuginfod_urls: true,
+        });
+        assert_eq!(nav_index_for_offset(&layout, 0.0), 0);
+        let tab = layout
+            .nav
+            .iter()
+            .position(|entry| entry.key == "shortcuts.tab")
+            .unwrap();
+        assert_eq!(
+            nav_index_for_offset(&layout, layout.nav[tab].offset + 1.0),
+            tab
+        );
+        assert_eq!(
+            nav_index_for_offset(&layout, f32::MAX),
+            layout.nav.len() - 1
+        );
+    }
+}

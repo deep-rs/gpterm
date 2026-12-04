@@ -8,6 +8,7 @@ use crate::config::{
     CommandConfig, CommandEntry, ServerConfig, ServerEntry, Settings, WindowState,
 };
 use crate::fonts;
+use crate::settings_ui::{self, RowKind};
 use crate::terminal::{
     ExitDisposition, ExitPolicy, FocusDirection, LaunchOptions, MenuContext, Terminal,
     TerminalAction,
@@ -19,22 +20,20 @@ use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
     AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton, ListView,
-    PushButton, Slider, TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem,
-    default_window_buttons, line_edit,
+    PushButton, ScrollArea, ScrollAreaState, SegmentedControl, SegmentedControlState, Slider,
+    TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons,
+    line_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, App, Bounds, Context, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Styled, WeakEntity, Window, div,
     hsla, px,
 };
 use gpui_kit::Focusable;
 use std::rc::Rc;
-
-/// 原版设置里光标形状 buttongroup 的四个选项（▐ _ | ▂）。
-const CURSOR_SHAPE_LABELS: [&str; 4] = ["▐ 方块", "_ 下划线", "| I 型", "▂ 粗下划线"];
 
 /// 原版 `MAXWIDGETCOUNT`（src/main/windowsmanager.h）：达到上限后右键菜单
 /// 的新建标签页/分屏项置灰。原版是跨窗口全局计数，这里按窗口内终端数近似。
@@ -77,6 +76,8 @@ enum PopupKind {
     Tab(usize),
     /// 重命名对话框的“插入”菜单（0 普通格式 / 1 远程格式）。
     Insert(usize),
+    /// 设置对话框“标签标题格式”行的“插入”菜单（0/1 同上）。
+    InsertSettings(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -345,14 +346,75 @@ impl TabState {
     }
 }
 
+/// 设置对话框里的文本输入（原版 QLineEdit 类选项，Enter/关闭对话框时提交）。
+#[derive(Clone, Copy)]
+enum SettingsTextField {
+    FontSize,
+    TabTitle,
+    RemoteTitle,
+    History,
+    SpecialCharacters,
+    DebuginfodUrls,
+}
+
+/// 原版 `/etc/shells` 解析（`Service::getShells`）：返回
+/// `(下拉显示项, 对应完整路径, 当前选中下标)`；首项固定 `$SHELL`。
+fn shell_combo_items(current: &str) -> (Vec<SharedString>, Vec<String>, usize) {
+    let mut items = vec![SharedString::from("$SHELL")];
+    let mut paths = vec!["$SHELL".to_string()];
+    if let Ok(text) = std::fs::read_to_string("/etc/shells") {
+        let mut entries: Vec<(String, String)> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter_map(|line| {
+                let name = line.rsplit('/').next().unwrap_or(line);
+                (!name.is_empty()).then(|| (name.to_string(), line.to_string()))
+            })
+            .collect();
+        // QMap 遍历按显示名排序；同一个 basename 只保留第一次出现的路径。
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        for (name, path) in entries {
+            items.push(SharedString::from(name));
+            paths.push(path);
+        }
+    }
+    // 配置里的 shell 不在 /etc/shells 时也保留为一项，避免下拉丢值。
+    if !current.is_empty() && !paths.iter().any(|path| path == current) {
+        let name = current.rsplit('/').next().unwrap_or(current).to_string();
+        items.push(SharedString::from(name));
+        paths.push(current.to_string());
+    }
+    let index = if current.is_empty() {
+        0
+    } else {
+        paths
+            .iter()
+            .position(|path| path == current)
+            .unwrap_or(0)
+    };
+    (items, paths, index)
+}
+
 struct Inputs {
     font: Entity<ComboBoxState>,
     font_size: Entity<InputState>,
-    shell: Entity<InputState>,
+    shell: Entity<ComboBoxState>,
     tab_title: Entity<InputState>,
     remote_title: Entity<InputState>,
     history: Entity<InputState>,
     opacity: Entity<SliderState>,
+    /// `advanced.cursor.include_special_characters_in_double_click_selections`
+    special_chars: Entity<InputState>,
+    /// `advanced.debuginfod.debuginfod_urls`
+    debuginfod_urls: Entity<InputState>,
+    /// `advanced.window.use_on_starting`
+    window_mode: Entity<ComboBoxState>,
+    /// `advanced.window.quake_window_animation_duration`（档位 2..=9）
+    quake: Entity<SliderState>,
+    /// `advanced.cursor.cursor_shape`（buttongroup 四选一）
+    cursor_shape: Entity<SegmentedControlState>,
     server_name: Entity<InputState>,
     server_address: Entity<InputState>,
     server_port: Entity<InputState>,
@@ -404,11 +466,12 @@ pub struct MainWindow {
     selected_server: Option<usize>,
     selected_command: Option<usize>,
     settings_theme: usize,
-    cursor_shape: usize,
-    auto_copy: bool,
-    cursor_blink: bool,
-    blur_background: bool,
-    ctrl_scroll_zoom: bool,
+    /// 设置对话框内容区滚动状态（原版 QScrollArea，侧栏选中跟随偏移）。
+    settings_scroll: Entity<ScrollAreaState>,
+    /// Shell 下拉项对应的可执行文件路径（下标与 `inputs.shell` 一致）。
+    shell_paths: Vec<String>,
+    /// 设置对话框控件的即时生效订阅（下拉/滑杆/文本提交）。
+    _settings_subscriptions: Vec<gpui_kit::Subscription>,
     alert_text: String,
     _search_subscription: gpui_kit::Subscription,
 }
@@ -463,6 +526,19 @@ impl MainWindow {
             })
         };
         let opacity_value = settings.opacity.clamp(20, 100) as f32;
+        // 原版 shell 下拉读 /etc/shells：显示 basename、保存完整路径；
+        // 首项固定 `$SHELL`（`Settings::shellPath` 遇到它再取环境变量）。
+        let (shell_items, shell_paths, shell_index) = shell_combo_items(&settings.shell);
+        let window_mode_items: Vec<SharedString> = settings_ui::WINDOW_MODE_ITEMS
+            .iter()
+            .map(|(_, label)| SharedString::from(*label))
+            .collect();
+        let window_mode_index = settings_ui::WINDOW_MODE_ITEMS
+            .iter()
+            .position(|(key, _)| *key == settings.window_use_on_starting)
+            .unwrap_or(0);
+        let cursor_shape_index = settings.cursor_shape.clamp(0, 3) as usize;
+        let quake_value = settings.quake_animation_duration.clamp(2, 9) as f32;
         let inputs = Inputs {
             font: cx.new(|cx| {
                 let mut state = ComboBoxState::with_items(font_items, cx);
@@ -470,13 +546,48 @@ impl MainWindow {
                 state
             }),
             font_size: make_input(&settings.font_size.to_string(), "字号", window, cx),
-            shell: make_input(&settings.shell, "$SHELL", window, cx),
+            shell: cx.new(|cx| {
+                let mut state = ComboBoxState::with_items(shell_items, cx);
+                state.model_mut().select(shell_index);
+                state
+            }),
             tab_title: make_input(&settings.tab_title_format, "%w", window, cx),
             remote_title: make_input(&settings.remote_tab_title_format, "%U%h", window, cx),
             history: make_input(&settings.history_size.to_string(), "5000", window, cx),
             opacity: cx.new(|cx| {
                 let mut state = SliderState::new().min(20.0).max(100.0).step(1.0);
                 state.set_value(opacity_value, window, cx);
+                state
+            }),
+            special_chars: make_input(
+                &settings.special_characters,
+                ":@-./_~",
+                window,
+                cx,
+            ),
+            debuginfod_urls: make_input(
+                &settings.debuginfod_urls,
+                "https://debuginfod.deepin.com",
+                window,
+                cx,
+            ),
+            window_mode: cx.new(|cx| {
+                let mut state = ComboBoxState::with_items(window_mode_items, cx);
+                state.model_mut().select(window_mode_index);
+                state
+            }),
+            quake: cx.new(|cx| {
+                let mut state = SliderState::new().min(2.0).max(9.0).step(1.0);
+                state.set_value(quake_value, window, cx);
+                state
+            }),
+            cursor_shape: cx.new(|cx| {
+                let labels: Vec<SharedString> = settings_ui::CURSOR_SHAPE_GLYPHS
+                    .iter()
+                    .map(|glyph| SharedString::from(*glyph))
+                    .collect();
+                let mut state = SegmentedControlState::new(labels, cx);
+                state.model_mut().set_selected(cursor_shape_index);
                 state
             }),
             server_name: make_input("", "名称", window, cx),
@@ -486,6 +597,95 @@ impl MainWindow {
             command_name: make_input("", "名称", window, cx),
             command_text: make_input("", "命令", window, cx),
         };
+        // 设置对话框即时生效（原版 DSettingsDialog 没有确定/取消，改动立刻写回）：
+        // 下拉在选中变化时观察、滑杆订阅事件、文本在 Enter 提交（关闭对话框时
+        // 统一 flush 一次，等价原版 lineedit 的 editingFinished）。
+        let mut settings_subscriptions = Vec::new();
+        settings_subscriptions.push(cx.observe(&inputs.font, |this, state, cx| {
+            let selected = state.read(cx).model().selected_text().to_string();
+            if !selected.trim().is_empty() && selected != this.settings.font {
+                this.settings.font = selected;
+                this.apply_settings_live(cx);
+            }
+        }));
+        let shell_combo = inputs.shell.clone();
+        settings_subscriptions.push(cx.observe(&shell_combo, |this, state, cx| {
+            let index = state.read(cx).model().selected_index();
+            let Some(path) = this.shell_paths.get(index).cloned() else {
+                return;
+            };
+            if path != this.settings.shell {
+                this.settings.shell = path;
+                this.apply_settings_live(cx);
+            }
+        }));
+        settings_subscriptions.push(cx.observe(&inputs.window_mode, |this, state, cx| {
+            let index = state.read(cx).model().selected_index();
+            let Some((key, _)) = settings_ui::WINDOW_MODE_ITEMS.get(index) else {
+                return;
+            };
+            if *key != this.settings.window_use_on_starting {
+                this.settings.window_use_on_starting = (*key).to_string();
+                this.apply_settings_live(cx);
+            }
+        }));
+        settings_subscriptions.push(cx.observe(&inputs.cursor_shape, |this, state, cx| {
+            if let Some(index) = state.read(cx).model().selected() {
+                let shape = index as i32;
+                if shape != this.settings.cursor_shape {
+                    this.settings.cursor_shape = shape;
+                    this.apply_settings_live(cx);
+                }
+            }
+        }));
+        // dtk-gpui 的 Slider 直接改 SliderState 不发 SliderEvent，这里用
+        // observe 读最新值（拖动每一步都会 notify）。
+        settings_subscriptions.push(cx.observe(&inputs.opacity, |this, state, cx| {
+            let SliderValue::Single(value) = state.read(cx).value() else {
+                return;
+            };
+            let opacity = value.round() as i32;
+            if opacity != this.settings.opacity {
+                this.settings.opacity = opacity.clamp(20, 100);
+                this.apply_settings_live(cx);
+            }
+        }));
+        settings_subscriptions.push(cx.observe(&inputs.quake, |this, state, cx| {
+            let SliderValue::Single(value) = state.read(cx).value() else {
+                return;
+            };
+            let duration = value.round() as i32;
+            if duration != this.settings.quake_animation_duration {
+                this.settings.quake_animation_duration = duration.clamp(2, 9);
+                this.apply_settings_live(cx);
+            }
+        }));
+        for (input, field) in [
+            (&inputs.font_size, SettingsTextField::FontSize),
+            (&inputs.tab_title, SettingsTextField::TabTitle),
+            (&inputs.remote_title, SettingsTextField::RemoteTitle),
+            (&inputs.history, SettingsTextField::History),
+            (&inputs.special_chars, SettingsTextField::SpecialCharacters),
+            (&inputs.debuginfod_urls, SettingsTextField::DebuginfodUrls),
+        ] {
+            let input = input.clone();
+            settings_subscriptions.push(cx.subscribe(
+                &input,
+                move |this, _, event: &InputEvent, cx| {
+                    // 原版 QLineEdit 在 editingFinished（回车/失焦）时写回。
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.commit_settings_text_field(field, cx);
+                    }
+                },
+            ));
+        }
+        let settings_scroll = cx.new(|_| ScrollAreaState::default());
+        let scroll_observer = settings_scroll.clone();
+        settings_subscriptions.push(cx.observe(&scroll_observer, |_, _, cx| {
+            // 内容滚动后侧栏高亮要跟着变（原版 content.scrollToGroup 联动）。
+            cx.notify();
+        }));
+
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
         let rename_normal = cx.new(|cx| InputState::new(window, cx).placeholder("%n:%d"));
         let rename_remote = cx.new(|cx| InputState::new(window, cx).placeholder("%U%h"));
@@ -516,13 +716,6 @@ impl MainWindow {
             .position(|t| *t == selected_theme)
             .or_else(|| THEMES.iter().position(|t| *t == settings.theme))
             .unwrap_or(1);
-        // 对话框的临时状态从已保存配置恢复，否则打开设置再点“确定”会把
-        // 用户设置重置成默认值。
-        let dialog_cursor_shape = settings.cursor_shape.clamp(0, 3) as usize;
-        let dialog_auto_copy = settings.auto_copy_selection;
-        let dialog_cursor_blink = settings.cursor_blink;
-        let dialog_blur = settings.blurred_background;
-        let dialog_ctrl_scroll = settings.ctrl_scroll_zoom;
         // 原版 `initWindowAttribute` 与窗口构建（`main.rs`）使用同一套解析：
         // 命令行 `-m` 优先，其次 `advanced.window.use_on_starting`。
         let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
@@ -558,11 +751,9 @@ impl MainWindow {
             selected_server: None,
             selected_command: None,
             settings_theme,
-            cursor_shape: dialog_cursor_shape,
-            auto_copy: dialog_auto_copy,
-            cursor_blink: dialog_cursor_blink,
-            blur_background: dialog_blur,
-            ctrl_scroll_zoom: dialog_ctrl_scroll,
+            settings_scroll,
+            shell_paths,
+            _settings_subscriptions: settings_subscriptions,
             alert_text: String::new(),
             _search_subscription: search_subscription,
         };
@@ -1285,49 +1476,84 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 字体下拉只列等宽字体；空列表/空选择时保留原字体。
-        let selected_font = self.inputs.font.read(cx).model().selected_text().to_string();
-        if !selected_font.trim().is_empty() {
-            self.settings.font = selected_font;
+    /// 设置对话框的即时生效（原版 DSettingsDialog 没有确定/取消）：每次控件
+    /// 变化先写回 `self.settings`，然后保存并同步给所有终端。
+    fn apply_settings_live(&mut self, cx: &mut Context<Self>) {
+        let _ = self.settings.save();
+        let settings = self.settings.clone();
+        for tab in &self.tabs {
+            let mut terminals = Vec::new();
+            tab.root.collect_terminals(&mut terminals);
+            for terminal in terminals {
+                terminal.update(cx, |term, cx| term.set_settings(settings.clone(), cx));
+            }
         }
-        // 原版 spinbutton 的 min/max 是 5..50；文本框输入按同一范围校验。
-        let font_size = self
-            .inputs
-            .font_size
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<i32>()
-            .unwrap_or(self.settings.font_size);
-        self.settings.font_size = fonts::clamp_font_size(font_size);
-        self.settings.shell = self.inputs.shell.read(cx).value().to_string();
-        self.settings.tab_title_format = self.inputs.tab_title.read(cx).value().to_string();
-        self.settings.remote_tab_title_format =
-            self.inputs.remote_title.read(cx).value().to_string();
-        self.settings.history_size = self
-            .inputs
-            .history
-            .read(cx)
-            .value()
-            .parse()
-            .unwrap_or(5000);
-        self.settings.opacity = match self.inputs.opacity.read(cx).value() {
-            SliderValue::Single(v) => v.round() as i32,
-            SliderValue::Range(a, _) => a.round() as i32,
-        };
-        self.settings.cursor_shape = (self.cursor_shape as i32).clamp(0, 3);
-        self.settings.cursor_blink = self.cursor_blink;
-        self.settings.auto_copy_selection = self.auto_copy;
-        self.settings.blurred_background = self.blur_background;
-        self.settings.ctrl_scroll_zoom = self.ctrl_scroll_zoom;
-        let theme_id = THEMES[self.settings_theme.min(THEMES.len() - 1)];
-        let (title, expand_theme) = theme::selection(theme_id);
-        self.settings.theme = title.to_string();
-        self.settings.expand_theme = expand_theme;
+        self.refresh_titles(cx);
+        cx.notify();
+    }
+
+    /// 提交单个文本类设置（原版 lineedit editingFinished）。
+    fn commit_settings_text_field(&mut self, field: SettingsTextField, cx: &mut Context<Self>) {
+        match field {
+            SettingsTextField::FontSize => {
+                let value = self.inputs.font_size.read(cx).value().trim().to_string();
+                if let Ok(size) = value.parse::<i32>() {
+                    self.settings.font_size = fonts::clamp_font_size(size);
+                }
+            }
+            SettingsTextField::TabTitle => {
+                self.settings.tab_title_format =
+                    self.inputs.tab_title.read(cx).value().to_string();
+            }
+            SettingsTextField::RemoteTitle => {
+                self.settings.remote_tab_title_format =
+                    self.inputs.remote_title.read(cx).value().to_string();
+            }
+            SettingsTextField::History => {
+                let value = self.inputs.history.read(cx).value().trim().to_string();
+                if let Ok(size) = value.parse::<i32>() {
+                    // spinbutton 范围 1000..10000（default-config.json）。
+                    self.settings.history_size = size.clamp(1000, 10000) as usize;
+                }
+            }
+            SettingsTextField::SpecialCharacters => {
+                self.settings.special_characters =
+                    self.inputs.special_chars.read(cx).value().to_string();
+            }
+            SettingsTextField::DebuginfodUrls => {
+                self.settings.debuginfod_urls =
+                    self.inputs.debuginfod_urls.read(cx).value().to_string();
+            }
+        }
+        self.apply_settings_live(cx);
+    }
+
+    /// 关闭设置对话框/恢复默认前，把所有文本输入按当前值提交一次，等价原版
+    /// `editingFinished`（焦点离开输入框时写回）。
+    fn flush_settings_inputs(&mut self, cx: &mut Context<Self>) {
+        for field in [
+            SettingsTextField::FontSize,
+            SettingsTextField::TabTitle,
+            SettingsTextField::RemoteTitle,
+            SettingsTextField::History,
+            SettingsTextField::SpecialCharacters,
+            SettingsTextField::DebuginfodUrls,
+        ] {
+            // commit 内部会 apply/save 六次；这里合并成一次写入更省，但代码
+            // 路径保持一致（配置很小，六次写盘在对话框关闭时不可感知）。
+            self.commit_settings_text_field(field, cx);
+        }
+    }
+
+    /// 设置对话框“恢复默认”（原版 `settings->reset()`：所有选项回到
+    /// default-config.json 的默认值，主题也回到默认深色）。
+    fn reset_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.reset_to_defaults();
+        // 原版启动时默认字体不可用会换成系统 fixed 字体；恢复默认同理。
+        let available = window.text_system().all_font_names();
+        self.settings.font = fonts::default_family(&available);
         self.scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
         DtkTheme::set_color_type(cx, theme::color_type(&self.scheme));
-        let _ = self.settings.save();
         let settings = self.settings.clone();
         let scheme = self.scheme.clone();
         for tab in &self.tabs {
@@ -1340,14 +1566,14 @@ impl MainWindow {
                 });
             }
         }
+        let _ = self.settings.save();
+        self.sync_settings_dialog(window, cx);
         self.refresh_titles(cx);
-        self.dialog = None;
         window.refresh();
         cx.notify();
     }
 
-    /// 打开设置对话框：把临时控件还原成已保存的配置。取消过编辑、或在终端里
-    /// Ctrl+滚轮缩放过字号后，对话框不能沿用上一次的临时值。
+    /// 打开设置对话框：控件还原成已保存的配置（原版重新打开时滚动到顶部）。
     fn sync_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.clone();
         let font_size = settings.font_size.to_string();
@@ -1365,10 +1591,13 @@ impl MainWindow {
                 state.model_mut().select(index);
             }
         });
-        let shell = settings.shell.clone();
-        self.inputs
-            .shell
-            .update(cx, |state, cx| state.set_value(shell, window, cx));
+        // Shell 选项在打开时重新读取 /etc/shells（原版 reloadShellOptions）。
+        let (shell_items, shell_paths, shell_index) = shell_combo_items(&settings.shell);
+        self.shell_paths = shell_paths;
+        self.inputs.shell.update(cx, |state, _| {
+            state.model_mut().set_items(shell_items);
+            state.model_mut().select(shell_index);
+        });
         let tab_title = settings.tab_title_format.clone();
         self.inputs
             .tab_title
@@ -1381,8 +1610,33 @@ impl MainWindow {
         self.inputs
             .history
             .update(cx, |state, cx| state.set_value(history, window, cx));
+        let special = settings.special_characters.clone();
+        self.inputs
+            .special_chars
+            .update(cx, |state, cx| state.set_value(special, window, cx));
+        let urls = settings.debuginfod_urls.clone();
+        self.inputs
+            .debuginfod_urls
+            .update(cx, |state, cx| state.set_value(urls, window, cx));
         self.inputs.opacity.update(cx, |state, cx| {
             state.set_value(settings.opacity.clamp(20, 100) as f32, window, cx)
+        });
+        let quake = settings.quake_animation_duration.clamp(2, 9) as f32;
+        self.inputs
+            .quake
+            .update(cx, |state, cx| state.set_value(quake, window, cx));
+        self.inputs.window_mode.update(cx, |state, _| {
+            if let Some(index) = settings_ui::WINDOW_MODE_ITEMS
+                .iter()
+                .position(|(key, _)| *key == settings.window_use_on_starting)
+            {
+                state.model_mut().select(index);
+            }
+        });
+        let cursor_shape = settings.cursor_shape.clamp(0, 3) as usize;
+        self.inputs.cursor_shape.update(cx, |state, cx| {
+            state.model_mut().set_selected(cursor_shape);
+            cx.notify();
         });
         let selected_theme = if settings.expand_theme.is_empty() {
             settings.theme.as_str()
@@ -1394,11 +1648,11 @@ impl MainWindow {
             .position(|theme| *theme == selected_theme)
             .or_else(|| THEMES.iter().position(|theme| *theme == settings.theme))
             .unwrap_or(1);
-        self.cursor_shape = settings.cursor_shape.clamp(0, 3) as usize;
-        self.auto_copy = settings.auto_copy_selection;
-        self.cursor_blink = settings.cursor_blink;
-        self.blur_background = settings.blurred_background;
-        self.ctrl_scroll_zoom = settings.ctrl_scroll_zoom;
+        // 原版再次打开设置窗口时把内容滚动条置 0。
+        self.settings_scroll.update(cx, |state, cx| {
+            state.offset = 0.0;
+            cx.notify();
+        });
     }
 
     fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1809,138 +2063,480 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// 原版 DSettingsDialog 等价界面（dtkwidget `dsettingsdialog.cpp` /
+    /// `private/settings/content.cpp`）：
+    /// - 顶部 40px 标题栏（图标 + 关闭按钮）；
+    /// - 左侧 190px 侧栏列出顶级/二级分组，点击滚动到对应标题；
+    /// - 右侧可滚动内容：分组标题（带分隔线）、子分组标题、设置行
+    ///   （标签 2/5 + 控件 3/5；复选框文字即标签）；
+    /// - 底部“恢复默认”（`settings->reset()`）。
+    ///
+    /// 与原版一致没有确定/取消：控件改动即时写回（`apply_settings_live`），
+    /// 文本框在 Enter / 关闭对话框时提交（等价 QLineEdit editingFinished）。
     fn render_settings_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.weak_entity();
-        // 原版按 `hasComposite()` 显隐“不透明度/背景模糊”两项
-        // （service.cpp showHideOpacityAndBlurOptions）。
-        let effects_available = dtk_gpui::widgets::window_effects::has_composite();
-        let font_size = self.settings.font_size.to_string();
-        let theme_index = self.settings_theme;
-        let opacity = match self.inputs.opacity.read(cx).value() {
-            SliderValue::Single(v) => v,
-            SliderValue::Range(a, _) => a,
+        let p = cx.dtk_palette().clone();
+        // 原版按 `hasComposite()` 隐藏透明度/背景模糊（service.cpp），
+        // debuginfod URLs 跟随 enable_debuginfod 显隐。
+        let visibility = settings_ui::Visibility {
+            composite: dtk_gpui::widgets::window_effects::has_composite(),
+            debuginfod_urls: self.settings.enable_debuginfod,
         };
+        let layout = settings_ui::layout(visibility);
+        let offset = self.settings_scroll.read(cx).offset as f32;
+        let current_nav = settings_ui::nav_index_for_offset(&layout, offset);
+        let content_width = settings_ui::DIALOG_WIDTH
+            - settings_ui::NAV_WIDTH
+            - 2.0 * settings_ui::CONTENT_MARGIN;
+        let view_height = settings_ui::DIALOG_HEIGHT
+            - settings_ui::HEADER_HEIGHT
+            - 2.0 * settings_ui::CONTENT_MARGIN;
+
+        let mut content = div().flex().flex_col().w_full();
+        for group in &layout.groups {
+            content = content.child(self.render_settings_group(group, cx));
+        }
+        content = content.child(self.render_settings_reset(cx));
+        let scroll = ScrollArea::new(
+            "settings-scroll",
+            &self.settings_scroll,
+            view_height as f64,
+            layout.total_height as f64,
+        )
+        .width(content_width as f64)
+        .child(content);
+
+        let header = div()
+            .h(px(settings_ui::HEADER_HEIGHT))
+            .flex()
+            .items_center()
+            .px(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.frame_border().to_hsla())
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_title().to_hsla())
+                    .child("设置"),
+            )
+            .child(div().flex_1())
+            .child(
+                IconButton::new("settings-close", DtkIcon::from_theme("window-close")).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        // 关窗等价原版焦点离开输入框：先提交全部文本项。
+                        this.flush_settings_inputs(cx);
+                        this.dialog = None;
+                        this.focus_active_terminal(window, cx);
+                        window.refresh();
+                        cx.notify();
+                    }),
+                ),
+            );
+
         let body = div()
+            .w(px(settings_ui::DIALOG_WIDTH))
+            .h(px(settings_ui::DIALOG_HEIGHT))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .p(px(18.))
-            .w(px(620.))
-            .child(div().text_xl().child("设置"))
+            .child(header)
             .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("字体"),
-                ).child(
-                    // 原版是 DComboBox（字体族）+ DSettings spinbutton（字号 5..50）。
-                    ComboBox::new("settings-font", &self.inputs.font).width(220.0),
-                )
-                .child(div().w(px(60.)).child("字号"))
-                .child(dialog_field(&self.inputs.font_size, 60., cx)),
-            )
-            .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("主题"),
-                ).child(
-                    ListView::new(
-                        "settings-theme",
-                        THEME_LABELS
-                            .iter()
-                            .map(|label| SharedString::from(label.to_string()))
-                            .collect(),
-                    )
-                    .selected(Some(theme_index))
-                    .width(220.0)
-                    .view_height(140.0)
-                    .on_select(move |index, _, cx| {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.render_settings_sidebar(&layout, current_nav, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .p(px(settings_ui::CONTENT_MARGIN))
+                            .child(scroll),
+                    ),
+            );
+        self.modal(cx, "settings-dialog", body).into_any_element()
+    }
+
+    fn render_settings_sidebar(
+        &self,
+        layout: &settings_ui::Layout,
+        current: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mut column = div()
+            .w(px(settings_ui::NAV_WIDTH))
+            .h_full()
+            .py(px(8.))
+            .flex()
+            .flex_col();
+        for (index, entry) in layout.nav.iter().enumerate() {
+            let selected = index == current;
+            let weak = cx.weak_entity();
+            let target = entry.offset as f64;
+            let mut highlight = p.highlight().to_hsla();
+            highlight.a = 0.12;
+            column = column.child(
+                div()
+                    .id(("settings-nav", index))
+                    .h(px(36.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(if entry.level == 1 { 10.0 } else { 30.0 }))
+                    .pr(px(10.))
+                    .text_size(px(if entry.level == 1 { 14.0 } else { 13.0 }))
+                    .when(entry.level == 1, |d| d.font_weight(FontWeight::MEDIUM))
+                    .when(selected, |d| d.rounded(px(6.)).bg(highlight))
+                    .text_color(if selected {
+                        p.highlight().to_hsla()
+                    } else {
+                        p.text().to_hsla()
+                    })
+                    .child(entry.label)
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            this.settings_theme = *index;
+                            this.settings_scroll.update(cx, |state, cx| {
+                                state.offset = target;
+                                cx.notify();
+                            });
                             cx.notify();
                         });
                     }),
-                ),
-            )
-            .when(effects_available, |d| {
-                d.child(
-                    div().flex().items_center().gap(px(10.)).child(
-                        div().w(px(110.)).child("不透明度"),
-                    ).child(Slider::new(&self.inputs.opacity).length(240.0))
-                    .child(format!("{}%", opacity.round() as i32)),
-                )
-            })
-            .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("默认 Shell"),
-                ).child(dialog_field(&self.inputs.shell, 300., cx)),
-            )
-            .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("标签标题"),
-                ).child(dialog_field(&self.inputs.tab_title, 160., cx))
-                .child(div().w(px(60.)).child("远程"))
-                .child(dialog_field(&self.inputs.remote_title, 160., cx)),
-            )
-            .child(
-                div().flex().items_center().gap(px(10.)).child(
-                    div().w(px(110.)).child("历史行数"),
-                ).child(dialog_field(&self.inputs.history, 100., cx))
-                .child(div().child(format!("默认字号 {font_size}"))),
-            )
-            .child(
-                div().flex().gap(px(18.)).child(
-                    CheckBox::new("settings-cursor-blink").label("光标闪烁")
-                        .checked(self.cursor_blink)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.cursor_blink = *checked;
-                            cx.notify();
-                        })),
-                ).child(
-                    CheckBox::new("settings-auto-copy").label("选中即复制")
-                        .checked(self.auto_copy)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.auto_copy = *checked;
-                            cx.notify();
-                        })),
-                )
-                .when(effects_available, |d| {
-                    d.child(
-                        CheckBox::new("settings-blur").label("背景模糊")
-                            .checked(self.blur_background)
-                            .on_change(cx.listener(|this, checked, _, cx| {
-                                this.blur_background = *checked;
-                                cx.notify();
-                            })),
-                    )
-                }).child(
-                    CheckBox::new("settings-ctrl-scroll").label("Ctrl+滚轮缩放")
-                        .checked(self.ctrl_scroll_zoom)
-                        .on_change(cx.listener(|this, checked, _, cx| {
-                            this.ctrl_scroll_zoom = *checked;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(
-                div().flex().gap(px(8.)).child(
-                    PushButton::new("settings-cursor-shape", "光标形状")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            // 原版 advanced.cursor.cursor_shape 是 4 选一：
-                            // ▐ 方块 / _ 下划线 / | I 型 / ▂ 粗下划线。
-                            this.cursor_shape = (this.cursor_shape + 1) % CURSOR_SHAPE_LABELS.len();
-                            cx.notify();
-                        })),
-                ).child(CURSOR_SHAPE_LABELS[self.cursor_shape.min(3)]),
-            )
-            .child(
-                div().flex().justify_end().gap(px(8.)).mt(px(10.))
-                    .child(PushButton::new("settings-cancel", "取消").on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(PushButton::suggest("settings-ok", "确定").on_click(cx.listener(|this, _, window, cx| {
-                        this.apply_settings(window, cx);
-                    }))),
             );
-        self.modal(cx, "settings-dialog", body).into_any_element()
+        }
+        column.into_any_element()
+    }
+
+    fn render_settings_group(
+        &self,
+        layout: &settings_ui::GroupLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mut group = div()
+            .h(px(layout.height))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(settings_ui::TITLE_L1_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_title().to_hsla())
+                            .child(layout.group.label),
+                    )
+                    .child(div().flex_1().h(px(1.)).bg(p.frame_border().to_hsla())),
+            );
+        for subgroup in &layout.subgroups {
+            let mut rows = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .bg(p.base().to_hsla())
+                .overflow_hidden();
+            for (index, row) in subgroup.rows.iter().enumerate() {
+                rows = rows.child(self.render_settings_row(row, index > 0, cx));
+            }
+            group = group.child(
+                div()
+                    .h(px(subgroup.height))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(settings_ui::TITLE_L2_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .pl(px(10.))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_title().to_hsla())
+                            .child(subgroup.subgroup.label),
+                    )
+                    .child(rows),
+            );
+        }
+        group.into_any_element()
+    }
+
+    fn render_settings_row(
+        &self,
+        row: &'static settings_ui::Row,
+        separator: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mut element = div()
+            .h(px(settings_ui::ROW_HEIGHT))
+            .w_full()
+            .flex()
+            .items_center()
+            .px(px(10.));
+        if separator {
+            element = element.border_t_1().border_color(p.frame_border().to_hsla());
+        }
+        match row.kind {
+            // 复选框行没有左侧标签：QCheckBox 自带文字，铺满整行（原版
+            // createCheckboxOptionHandle 返回 (checkbox, nullptr)）。
+            RowKind::Checkbox => element
+                .child(self.render_settings_checkbox(row, cx))
+                .into_any_element(),
+            _ => element
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(200.))
+                        .text_color(p.text().to_hsla())
+                        .child(row.label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .items_center()
+                        .child(self.render_settings_control(row, cx)),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn render_settings_checkbox(
+        &self,
+        row: &'static settings_ui::Row,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let checked = match row.key {
+            "basic.interface.blurred_background" => self.settings.blurred_background,
+            "advanced.cursor.cursor_blink" => self.settings.cursor_blink,
+            "advanced.cursor.auto_copy_selection" => self.settings.auto_copy_selection,
+            "advanced.cursor.set_cursor_position" => self.settings.set_cursor_position,
+            "advanced.scroll.scroll_on_key" => self.settings.scroll_on_key,
+            "advanced.scroll.scroll_on_output" => self.settings.scroll_on_output,
+            "advanced.scroll.zoom_on_ctrl_scrollwheel" => self.settings.ctrl_scroll_zoom,
+            "advanced.scroll.opacity_on_ctrl_shift_updown" => {
+                self.settings.opacity_on_ctrl_shift_updown
+            }
+            "advanced.window.auto_hide_raytheon_window" => {
+                self.settings.window_auto_hide_raytheon
+            }
+            "advanced.shell.enable_ctrl_flow" => self.settings.enable_ctrl_flow,
+            "advanced.debuginfod.enable_debuginfod" => self.settings.enable_debuginfod,
+            _ => false,
+        };
+        let key = row.key;
+        CheckBox::new(key)
+            .label(row.label)
+            .checked(checked)
+            .on_change(cx.listener(move |this, checked, _, cx| {
+                match key {
+                    "basic.interface.blurred_background" => {
+                        this.settings.blurred_background = *checked
+                    }
+                    "advanced.cursor.cursor_blink" => this.settings.cursor_blink = *checked,
+                    "advanced.cursor.auto_copy_selection" => {
+                        this.settings.auto_copy_selection = *checked
+                    }
+                    "advanced.cursor.set_cursor_position" => {
+                        this.settings.set_cursor_position = *checked
+                    }
+                    "advanced.scroll.scroll_on_key" => this.settings.scroll_on_key = *checked,
+                    "advanced.scroll.scroll_on_output" => {
+                        this.settings.scroll_on_output = *checked
+                    }
+                    "advanced.scroll.zoom_on_ctrl_scrollwheel" => {
+                        this.settings.ctrl_scroll_zoom = *checked
+                    }
+                    "advanced.scroll.opacity_on_ctrl_shift_updown" => {
+                        this.settings.opacity_on_ctrl_shift_updown = *checked
+                    }
+                    "advanced.window.auto_hide_raytheon_window" => {
+                        this.settings.window_auto_hide_raytheon = *checked
+                    }
+                    "advanced.shell.enable_ctrl_flow" => {
+                        this.settings.enable_ctrl_flow = *checked
+                    }
+                    "advanced.debuginfod.enable_debuginfod" => {
+                        this.settings.enable_debuginfod = *checked;
+                        // URLs 行显隐由布局实时重算；滚动偏移超出新高度时
+                        // ScrollArea 渲染会自行钳制，这里不必改写。
+                    }
+                    _ => {}
+                }
+                this.apply_settings_live(cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_settings_control(
+        &self,
+        row: &'static settings_ui::Row,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        match row.kind {
+            RowKind::OpacitySlider => {
+                let value = match self.inputs.opacity.read(cx).value() {
+                    SliderValue::Single(v) => v,
+                    SliderValue::Range(a, _) => a,
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(Slider::new(&self.inputs.opacity).length(240.0))
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .text_color(p.text().to_hsla())
+                            .child(format!("{}%", value.round() as i32)),
+                    )
+                    .into_any_element()
+            }
+            RowKind::FontCombo => {
+                ComboBox::new("settings-font", &self.inputs.font)
+                    .width(240.0)
+                    .into_any_element()
+            }
+            RowKind::ShellCombo => ComboBox::new("settings-shell", &self.inputs.shell)
+                .width(240.0)
+                .into_any_element(),
+            RowKind::WindowModeCombo => {
+                ComboBox::new("settings-window-mode", &self.inputs.window_mode)
+                    .width(240.0)
+                    .into_any_element()
+            }
+            RowKind::Spin { min, max, .. } => {
+                let input = if row.key == "advanced.scroll.history_size" {
+                    &self.inputs.history
+                } else {
+                    &self.inputs.font_size
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(dialog_field(input, 100., cx))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_tips().to_hsla())
+                            .child(format!("{min}–{max}")),
+                    )
+                    .into_any_element()
+            }
+            RowKind::TabTitle { remote } => {
+                let which = usize::from(remote);
+                let input = if remote {
+                    &self.inputs.remote_title
+                } else {
+                    &self.inputs.tab_title
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(dialog_field(input, 170., cx))
+                    .child(
+                        PushButton::new(if remote {
+                            "settings-insert-remote"
+                        } else {
+                            "settings-insert-normal"
+                        }, "插入")
+                        .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                            let position = click_event_position(event);
+                            this.open_popup(PopupKind::InsertSettings(which), position, cx);
+                        })),
+                    )
+                    .into_any_element()
+            }
+            RowKind::Shortcut => {
+                // DSettings 键 `shortcuts.terminal.copy` → 配置段键
+                // `terminal/copy`（Settings::shortcuts 的存储格式）。
+                let name = row
+                    .key
+                    .strip_prefix("shortcuts.")
+                    .unwrap_or(row.key)
+                    .replace('.', "/");
+                let value = self.settings.shortcut(&name).to_string();
+                div()
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(4.))
+                    .flex()
+                    .items_center()
+                    .bg(p.item_background().to_hsla())
+                    .text_color(if value.is_empty() {
+                        p.text_tips().to_hsla()
+                    } else {
+                        p.text().to_hsla()
+                    })
+                    .child(if value.is_empty() {
+                        "无".to_string()
+                    } else {
+                        value
+                    })
+                    .into_any_element()
+            }
+            RowKind::CursorShape => SegmentedControl::new(
+                "settings-cursor-shape",
+                &self.inputs.cursor_shape,
+            )
+            .width(260.)
+            .into_any_element(),
+            RowKind::LineEdit => {
+                let input = if row.key == "advanced.debuginfod.debuginfod_urls" {
+                    &self.inputs.debuginfod_urls
+                } else {
+                    &self.inputs.special_chars
+                };
+                dialog_field(input, 260., cx).into_any_element()
+            }
+            RowKind::QuakeSlider => div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_tips().to_hsla())
+                        .child("快速"),
+                )
+                .child(Slider::new(&self.inputs.quake).length(200.0).ticks(8))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.text_tips().to_hsla())
+                        .child("慢速"),
+                )
+                .into_any_element(),
+            RowKind::Checkbox => div().into_any_element(),
+        }
+    }
+
+    fn render_settings_reset(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .h(px(settings_ui::RESET_HEIGHT))
+            .w_full()
+            .flex()
+            .items_start()
+            .pt(px(20.))
+            .child(
+                div()
+                    .max_w(px(settings_ui::RESET_MAX_WIDTH))
+                    .child(PushButton::new("settings-reset", "恢复默认").on_click(
+                        cx.listener(|this, _, window, cx| this.reset_settings(window, cx)),
+                    )),
+            )
+            .into_any_element()
     }
 
     fn render_remote_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2201,6 +2797,9 @@ impl MainWindow {
         let id = match popup.kind {
             PopupKind::Tab(index) => format!("tab-menu-{index}-{}", popup.seq),
             PopupKind::Insert(which) => format!("rename-insert-menu-{which}-{}", popup.seq),
+            PopupKind::InsertSettings(which) => {
+                format!("settings-insert-menu-{which}-{}", popup.seq)
+            }
         };
         let close_weak = cx.weak_entity();
         let close_weak_right = close_weak.clone();
@@ -2213,12 +2812,12 @@ impl MainWindow {
                     .disabled(self.tabs.len() < 2),
                 TitlebarMenuItem::new("重命名标题").action(2),
             ],
-            PopupKind::Insert(0) => NORMAL_INSERT_ITEMS
+            PopupKind::Insert(0) | PopupKind::InsertSettings(0) => NORMAL_INSERT_ITEMS
                 .iter()
                 .enumerate()
                 .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
                 .collect(),
-            PopupKind::Insert(_) => REMOTE_INSERT_ITEMS
+            PopupKind::Insert(_) | PopupKind::InsertSettings(_) => REMOTE_INSERT_ITEMS
                 .iter()
                 .enumerate()
                 .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
@@ -2236,6 +2835,9 @@ impl MainWindow {
         let y = popup.position.y.as_f32().clamp(0.0, max_y);
         let normal = self.rename_normal.clone();
         let remote = self.rename_remote.clone();
+        // 设置对话框的“插入”菜单写的是设置里的两个标题格式输入框。
+        let settings_normal = self.inputs.tab_title.clone();
+        let settings_remote = self.inputs.remote_title.clone();
         let menu = TitlebarMenu::new(id)
             .items(items)
             .on_item(move |action, window, cx| {
@@ -2264,6 +2866,26 @@ impl MainWindow {
                                     state.insert(token, window, cx);
                                 });
                                 cx.focus_view(&remote, window);
+                            }
+                            cx.notify();
+                        }
+                        PopupKind::InsertSettings(0) => {
+                            if let Some((_, token)) = NORMAL_INSERT_ITEMS.get(action) {
+                                let token = token.to_string();
+                                settings_normal.update(cx, |state, cx| {
+                                    state.insert(token, window, cx);
+                                });
+                                cx.focus_view(&settings_normal, window);
+                            }
+                            cx.notify();
+                        }
+                        PopupKind::InsertSettings(_) => {
+                            if let Some((_, token)) = REMOTE_INSERT_ITEMS.get(action) {
+                                let token = token.to_string();
+                                settings_remote.update(cx, |state, cx| {
+                                    state.insert(token, window, cx);
+                                });
+                                cx.focus_view(&settings_remote, window);
                             }
                             cx.notify();
                         }

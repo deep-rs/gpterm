@@ -1845,7 +1845,8 @@ impl Terminal {
             self.action(TerminalAction::NewTerminal { vertical: true }, window, cx);
             return;
         }
-        if self.matches("tab/horizontal_split", keystroke) {
+        // 原版键名就是拼错的 `horionzal_split`（default-config.json / mainwindow.cpp）。
+        if self.matches("tab/horionzal_split", keystroke) {
             self.action(TerminalAction::NewTerminal { vertical: false }, window, cx);
             return;
         }

@@ -78,6 +78,10 @@ impl ConfigStore {
         self.values.get(&format!("{section}/{key}")).cloned()
     }
 
+    pub fn contains(&self, section: &str, key: &str) -> bool {
+        self.values.contains_key(&format!("{section}/{key}"))
+    }
+
     pub fn get_or(&self, section: &str, key: &str, default: &str) -> String {
         self.get(section, key).unwrap_or_else(|| default.to_string())
     }
@@ -140,10 +144,12 @@ fn parse_int(value: &str, default: i32) -> i32 {
     value.trim().parse().unwrap_or(default)
 }
 
-/// User-visible application settings.
+/// User-visible application settings（键/默认值对齐原版
+/// `src/assets/other/default-config.json`；顺序也按原版分组）。
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub store: ConfigStore,
+    // basic.interface
     pub opacity: i32,
     pub blurred_background: bool,
     pub font: String,
@@ -153,20 +159,97 @@ pub struct Settings {
     pub font_from_config: bool,
     pub theme: String,
     pub expand_theme: String,
+    // basic.tab_title
     pub tab_title_format: String,
     pub remote_tab_title_format: String,
+    // advanced.cursor
     pub cursor_shape: i32,
+    /// 原版 `advanced.cursor.include_special_characters_in_double_click_selections`
+    /// （默认 `:@-./_~`）：双击选择时额外归入单词的特殊字符集合。
+    pub special_characters: String,
     pub cursor_blink: bool,
     pub auto_copy_selection: bool,
+    /// 原版 `advanced.cursor.set_cursor_position`：Ctrl+左键设置光标位置。
+    pub set_cursor_position: bool,
+    // advanced.scroll
     pub history_size: usize,
     pub scroll_on_key: bool,
     pub scroll_on_output: bool,
     pub ctrl_scroll_zoom: bool,
-    pub shell: String,
+    /// 原版 `advanced.scroll.opacity_on_ctrl_shift_updown`。
+    pub opacity_on_ctrl_shift_updown: bool,
+    // advanced.window
     /// 原版 `advanced.window.use_on_starting`：启动窗口模式内部值
     /// （`window_normal|window_maximum|fullscreen|split_screen`）。
     pub window_use_on_starting: String,
+    /// 原版 `advanced.window.auto_hide_raytheon_window`（雷神窗口，M7）。
+    pub window_auto_hide_raytheon: bool,
+    /// 原版 `advanced.window.quake_window_animation_duration`：存的是
+    /// valslider 的档位（2..=9），实际时长 = 档位 × step(50ms)。
+    pub quake_animation_duration: i32,
+    // advanced.shell
+    pub shell: String,
+    /// 原版 `advanced.shell.enable_ctrl_flow`：勾选表示禁用 Ctrl+S/Ctrl+Q
+    /// 流控制（`setFlowControlEnabled(!value)`）。
+    pub enable_ctrl_flow: bool,
+    // advanced.debuginfod
+    pub enable_debuginfod: bool,
+    pub debuginfod_urls: String,
+    // shortcuts
     pub shortcuts: BTreeMap<String, String>,
+}
+
+/// 原版 default-config.json 的默认值（设置对话框“恢复默认”与新建配置共用）。
+pub mod defaults {
+    pub const OPACITY: i32 = 100;
+    pub const BLURRED_BACKGROUND: bool = false;
+    pub const TAB_TITLE_FORMAT: &str = "%w";
+    pub const REMOTE_TAB_TITLE_FORMAT: &str = "%U%h";
+    pub const CURSOR_SHAPE: i32 = 0;
+    pub const SPECIAL_CHARACTERS: &str = ":@-./_~";
+    pub const CURSOR_BLINK: bool = true;
+    pub const AUTO_COPY_SELECTION: bool = true;
+    pub const SET_CURSOR_POSITION: bool = false;
+    pub const HISTORY_SIZE: i32 = 5000;
+    pub const SCROLL_ON_KEY: bool = true;
+    pub const SCROLL_ON_OUTPUT: bool = true;
+    pub const CTRL_SCROLL_ZOOM: bool = true;
+    pub const OPACITY_ON_CTRL_SHIFT_UPDOWN: bool = true;
+    pub const WINDOW_USE_ON_STARTING: &str = crate::window::WindowMode::SETTING_DEFAULT;
+    pub const WINDOW_AUTO_HIDE_RAYTHEON: bool = false;
+    pub const QUAKE_ANIMATION_DURATION: i32 = 9;
+    pub const SHELL: &str = "$SHELL";
+    pub const ENABLE_CTRL_FLOW: bool = false;
+    pub const ENABLE_DEBUGINFOD: bool = true;
+    pub const DEBUGINFOD_URLS: &str = "https://debuginfod.deepin.com";
+    /// 原版 JSON 里键名就是拼错的 `horionzal_split`，配置兼容必须原样读写。
+    pub const SHORTCUTS: &[(&str, &str)] = &[
+        ("terminal/copy", "Ctrl+Shift+C"),
+        ("terminal/paste", "Ctrl+Shift+V"),
+        ("terminal/find", "Ctrl+Alt+F"),
+        ("terminal/zoom_in", "Ctrl+="),
+        ("terminal/zoom_out", "Ctrl+-"),
+        ("terminal/default_size", "Ctrl+0"),
+        ("terminal/select_all", "Ctrl+Shift+A"),
+        ("tab/new_tab", "Ctrl+Shift+T"),
+        ("tab/close_tab", "Alt+W"),
+        ("tab/close_other_tabs", "Ctrl+Shift+W"),
+        ("tab/previous_tab", "Ctrl+Tab"),
+        ("tab/next_tab", "Ctrl+Shift+Tab"),
+        ("tab/vertical_split", "Ctrl+Shift+J"),
+        ("tab/horionzal_split", "Ctrl+Shift+H"),
+        ("tab/select_upper_workspace", "Alt+Up"),
+        ("tab/select_lower_workspace", "Alt+Down"),
+        ("tab/select_left_workspace", "Alt+Left"),
+        ("tab/select_right_workspace", "Alt+Right"),
+        ("tab/close_workspace", "Alt+Q"),
+        ("tab/close_other_workspaces", "Ctrl+Shift+Q"),
+        ("advanced/switch_fullscreen", "F11"),
+        ("advanced/rename_title", "F2"),
+        ("advanced/display_shortcuts", "Ctrl+Shift+?"),
+        ("advanced/custom_command", "Alt+Ins"),
+        ("advanced/remote_management", "Alt+Del"),
+    ];
 }
 
 impl Default for Settings {
@@ -181,7 +264,24 @@ impl Settings {
     }
 
     pub(crate) fn load_from(path: PathBuf) -> Self {
-        let store = ConfigStore::load(path);
+        Self::from_store(ConfigStore::load(path))
+    }
+
+    /// 用空值表构造一份“全部默认值”的设置，但保留文件路径（用于“恢复默认”）。
+    pub fn reset_to_defaults(&mut self) {
+        let path = self.store.path.clone();
+        let defaults = Self::from_store(ConfigStore {
+            values: BTreeMap::new(),
+            path,
+        });
+        // 保留原配置里我们不认识的键（未知段/未知键），与原版 QSettings 行为一致。
+        let old_store = self.store.clone();
+        *self = defaults;
+        self.store = old_store;
+        self.font_from_config = false;
+    }
+
+    fn from_store(store: ConfigStore) -> Self {
         let int = |section: &str, key: &str, default: i32| {
             parse_int(&store.get_or(section, key, &default.to_string()), default)
         };
@@ -190,35 +290,15 @@ impl Settings {
         };
         let shortcuts_keys = {
             let mut m = BTreeMap::new();
-            let defaults = [
-                ("terminal/copy", "Ctrl+Shift+C"),
-                ("terminal/paste", "Ctrl+Shift+V"),
-                ("terminal/find", "Ctrl+Alt+F"),
-                ("terminal/zoom_in", "Ctrl+="),
-                ("terminal/zoom_out", "Ctrl+-"),
-                ("terminal/default_size", "Ctrl+0"),
-                ("terminal/select_all", "Ctrl+Shift+A"),
-                ("tab/new_tab", "Ctrl+Shift+T"),
-                ("tab/close_tab", "Alt+W"),
-                ("tab/close_other_tabs", "Ctrl+Shift+W"),
-                ("tab/previous_tab", "Ctrl+Tab"),
-                ("tab/next_tab", "Ctrl+Shift+Tab"),
-                ("tab/vertical_split", "Ctrl+Shift+J"),
-                ("tab/horizontal_split", "Ctrl+Shift+H"),
-                ("tab/select_upper_workspace", "Alt+Up"),
-                ("tab/select_lower_workspace", "Alt+Down"),
-                ("tab/select_left_workspace", "Alt+Left"),
-                ("tab/select_right_workspace", "Alt+Right"),
-                ("tab/close_workspace", "Alt+Q"),
-                ("tab/close_other_workspaces", "Ctrl+Shift+Q"),
-                ("advanced/switch_fullscreen", "F11"),
-                ("advanced/rename_title", "F2"),
-                ("advanced/display_shortcuts", "Ctrl+Shift+?"),
-                ("advanced/custom_command", "Alt+Ins"),
-                ("advanced/remote_management", "Alt+Del"),
-            ];
-            for (key, default) in defaults {
+            for (key, default) in defaults::SHORTCUTS {
                 m.insert(key.to_string(), store.get_or("shortcuts", key, default));
+            }
+            // 旧版本的本仓实现把原版拼错的 `horionzal_split` 写成了
+            // `horizontal_split`；原版只认前者，这里兼容读取后统一写原版键。
+            if !store.contains("shortcuts", "tab/horionzal_split") {
+                if let Some(value) = store.get("shortcuts", "tab/horizontal_split") {
+                    m.insert("tab/horionzal_split".to_string(), value);
+                }
             }
             for n in 1..=9 {
                 let key = format!("tab/switch_label_win_{n}");
@@ -228,7 +308,7 @@ impl Settings {
             }
             m
         };
-        let shell = store.get_or("advanced.shell", "default_shell", "$SHELL");
+        let shell = store.get_or("advanced.shell", "default_shell", defaults::SHELL);
         // 字体默认值与原版一致；是否“使用默认字体”要留给窗口层判断，
         // 系统没有 Noto Sans Mono 时换成系统 fixed 字体（settings.cpp:111-118）。
         let configured_font = store.get("basic.interface", "font");
@@ -244,8 +324,12 @@ impl Settings {
             _ => ("Dark".to_string(), String::new()),
         };
         Self {
-            opacity: int("basic.interface", "opacity", 100),
-            blurred_background: boolean("basic.interface", "blurred_background", false),
+            opacity: int("basic.interface", "opacity", defaults::OPACITY).clamp(20, 100),
+            blurred_background: boolean(
+                "basic.interface",
+                "blurred_background",
+                defaults::BLURRED_BACKGROUND,
+            ),
             font: configured_font.unwrap_or_else(|| fonts::DEFAULT_FONT_FAMILY.to_string()),
             font_size: fonts::clamp_font_size(int(
                 "basic.interface",
@@ -255,21 +339,91 @@ impl Settings {
             font_from_config,
             theme,
             expand_theme,
-            tab_title_format: store.get_or("basic.tab_title", "tab_title_format", "%w"),
-            remote_tab_title_format: store
-                .get_or("basic.tab_title", "remote_tab_title_format", "%U%h"),
-            cursor_shape: int("advanced.cursor", "cursor_shape", 0),
-            cursor_blink: boolean("advanced.cursor", "cursor_blink", true),
-            auto_copy_selection: boolean("advanced.cursor", "auto_copy_selection", true),
-            history_size: int("advanced.scroll", "history_size", 5000).max(0) as usize,
-            scroll_on_key: boolean("advanced.scroll", "scroll_on_key", true),
-            scroll_on_output: boolean("advanced.scroll", "scroll_on_output", true),
-            ctrl_scroll_zoom: boolean("advanced.scroll", "zoom_on_ctrl_scrollwheel", true),
+            tab_title_format: store.get_or(
+                "basic.tab_title",
+                "tab_title_format",
+                defaults::TAB_TITLE_FORMAT,
+            ),
+            remote_tab_title_format: store.get_or(
+                "basic.tab_title",
+                "remote_tab_title_format",
+                defaults::REMOTE_TAB_TITLE_FORMAT,
+            ),
+            cursor_shape: int("advanced.cursor", "cursor_shape", defaults::CURSOR_SHAPE),
+            special_characters: store.get_or(
+                "advanced.cursor",
+                "include_special_characters_in_double_click_selections",
+                defaults::SPECIAL_CHARACTERS,
+            ),
+            cursor_blink: boolean("advanced.cursor", "cursor_blink", defaults::CURSOR_BLINK),
+            auto_copy_selection: boolean(
+                "advanced.cursor",
+                "auto_copy_selection",
+                defaults::AUTO_COPY_SELECTION,
+            ),
+            set_cursor_position: boolean(
+                "advanced.cursor",
+                "set_cursor_position",
+                defaults::SET_CURSOR_POSITION,
+            ),
+            history_size: int("advanced.scroll", "history_size", defaults::HISTORY_SIZE).max(0)
+                as usize,
+            scroll_on_key: boolean("advanced.scroll", "scroll_on_key", defaults::SCROLL_ON_KEY),
+            scroll_on_output: boolean(
+                "advanced.scroll",
+                "scroll_on_output",
+                defaults::SCROLL_ON_OUTPUT,
+            ),
+            ctrl_scroll_zoom: boolean(
+                "advanced.scroll",
+                "zoom_on_ctrl_scrollwheel",
+                defaults::CTRL_SCROLL_ZOOM,
+            ),
+            opacity_on_ctrl_shift_updown: {
+                // 原版兼容读旧键：优先新键，其次 shift_scrollwheel / ctrl_alt_scrollwheel。
+                let value = store
+                    .get("advanced.scroll", "opacity_on_ctrl_shift_updown")
+                    .or_else(|| store.get("advanced.scroll", "opacity_on_shift_scrollwheel"))
+                    .or_else(|| store.get("advanced.scroll", "opacity_on_ctrl_alt_scrollwheel"));
+                match value {
+                    Some(value) => parse_bool(
+                        &value,
+                        defaults::OPACITY_ON_CTRL_SHIFT_UPDOWN,
+                    ),
+                    None => defaults::OPACITY_ON_CTRL_SHIFT_UPDOWN,
+                }
+            },
             shell,
             window_use_on_starting: store.get_or(
                 "advanced.window",
                 "use_on_starting",
-                crate::window::WindowMode::SETTING_DEFAULT,
+                defaults::WINDOW_USE_ON_STARTING,
+            ),
+            window_auto_hide_raytheon: boolean(
+                "advanced.window",
+                "auto_hide_raytheon_window",
+                defaults::WINDOW_AUTO_HIDE_RAYTHEON,
+            ),
+            quake_animation_duration: int(
+                "advanced.window",
+                "quake_window_animation_duration",
+                defaults::QUAKE_ANIMATION_DURATION,
+            )
+            .clamp(2, 9),
+            enable_ctrl_flow: boolean(
+                "advanced.shell",
+                "enable_ctrl_flow",
+                defaults::ENABLE_CTRL_FLOW,
+            ),
+            enable_debuginfod: boolean(
+                "advanced.debuginfod",
+                "enable_debuginfod",
+                defaults::ENABLE_DEBUGINFOD,
+            ),
+            debuginfod_urls: store.get_or(
+                "advanced.debuginfod",
+                "debuginfod_urls",
+                defaults::DEBUGINFOD_URLS,
             ),
             shortcuts: shortcuts_keys,
             store,
@@ -291,23 +445,61 @@ impl Settings {
             &self.remote_tab_title_format,
         );
         store.set("advanced.cursor", "cursor_shape", self.cursor_shape);
+        store.set(
+            "advanced.cursor",
+            "include_special_characters_in_double_click_selections",
+            &self.special_characters,
+        );
         store.set("advanced.cursor", "cursor_blink", self.cursor_blink);
         store.set("advanced.cursor", "auto_copy_selection", self.auto_copy_selection);
+        store.set("advanced.cursor", "set_cursor_position", self.set_cursor_position);
         store.set("advanced.scroll", "history_size", self.history_size as i32);
         store.set("advanced.scroll", "scroll_on_key", self.scroll_on_key);
         store.set("advanced.scroll", "scroll_on_output", self.scroll_on_output);
         store.set("advanced.scroll", "zoom_on_ctrl_scrollwheel", self.ctrl_scroll_zoom);
-        store.set("advanced.shell", "default_shell", &self.shell);
+        store.set(
+            "advanced.scroll",
+            "opacity_on_ctrl_shift_updown",
+            self.opacity_on_ctrl_shift_updown,
+        );
         store.set(
             "advanced.window",
             "use_on_starting",
             &self.window_use_on_starting,
         );
+        store.set(
+            "advanced.window",
+            "auto_hide_raytheon_window",
+            self.window_auto_hide_raytheon,
+        );
+        store.set(
+            "advanced.window",
+            "quake_window_animation_duration",
+            self.quake_animation_duration,
+        );
+        store.set("advanced.shell", "default_shell", &self.shell);
+        store.set("advanced.shell", "enable_ctrl_flow", self.enable_ctrl_flow);
+        store.set(
+            "advanced.debuginfod",
+            "enable_debuginfod",
+            self.enable_debuginfod,
+        );
+        store.set(
+            "advanced.debuginfod",
+            "debuginfod_urls",
+            &self.debuginfod_urls,
+        );
         for (key, value) in &self.shortcuts {
             store.set("shortcuts", key, value);
+            // 6.5.40 起原版把键名修正为 horizontal_split；若用户配置里已有该键
+            // （例如系统装的是 6.5.40），同步写回，避免新旧原版读到不一致的值。
+            if key == "tab/horionzal_split" && store.contains("shortcuts", "tab/horizontal_split") {
+                store.set("shortcuts", "tab/horizontal_split", value);
+            }
         }
         store.save()
     }
+
 
     pub fn shortcut(&self, name: &str) -> &str {
         self.shortcuts
@@ -734,6 +926,121 @@ mod config_compat_tests {
 
         // 快捷键：斜杠段 + value 键
         assert_eq!(store.get("shortcuts", "tab/new_tab").as_deref(), Some("Ctrl+Shift+T"));
+    }
+
+    #[test]
+    fn config_compat_settings_roundtrip_all_options() {
+        let path = scratch("config-all-settings.conf");
+        let mut settings = Settings::load_from(path.clone());
+        // 默认值来自原版 default-config.json。
+        assert_eq!(settings.special_characters, ":@-./_~");
+        assert!(!settings.set_cursor_position);
+        assert!(settings.opacity_on_ctrl_shift_updown);
+        assert!(!settings.window_auto_hide_raytheon);
+        assert_eq!(settings.quake_animation_duration, 9);
+        assert!(!settings.enable_ctrl_flow);
+        assert!(settings.enable_debuginfod);
+        assert_eq!(settings.debuginfod_urls, "https://debuginfod.deepin.com");
+
+        settings.opacity = 60;
+        settings.blurred_background = true;
+        settings.font_size = 13;
+        settings.tab_title_format = "%n:%d".to_string();
+        settings.remote_tab_title_format = "%U%h".to_string();
+        settings.cursor_shape = 2;
+        settings.special_characters = "abc".to_string();
+        settings.cursor_blink = false;
+        settings.auto_copy_selection = false;
+        settings.set_cursor_position = true;
+        settings.history_size = 2000;
+        settings.scroll_on_key = false;
+        settings.scroll_on_output = false;
+        settings.ctrl_scroll_zoom = false;
+        settings.opacity_on_ctrl_shift_updown = false;
+        settings.window_use_on_starting = "window_maximum".to_string();
+        settings.window_auto_hide_raytheon = true;
+        settings.quake_animation_duration = 4;
+        settings.shell = "/bin/zsh".to_string();
+        settings.enable_ctrl_flow = true;
+        settings.enable_debuginfod = false;
+        settings.debuginfod_urls = "https://example.test".to_string();
+        settings
+            .shortcuts
+            .insert("tab/horionzal_split".to_string(), "Ctrl+Alt+H".to_string());
+        settings.save().expect("写回配置");
+
+        let reloaded = Settings::load_from(path.clone());
+        assert_eq!(reloaded.opacity, 60);
+        assert!(reloaded.blurred_background);
+        assert_eq!(reloaded.font_size, 13);
+        assert_eq!(reloaded.tab_title_format, "%n:%d");
+        assert_eq!(reloaded.cursor_shape, 2);
+        assert_eq!(reloaded.special_characters, "abc");
+        assert!(!reloaded.cursor_blink);
+        assert!(!reloaded.auto_copy_selection);
+        assert!(reloaded.set_cursor_position);
+        assert_eq!(reloaded.history_size, 2000);
+        assert!(!reloaded.scroll_on_key);
+        assert!(!reloaded.scroll_on_output);
+        assert!(!reloaded.ctrl_scroll_zoom);
+        assert!(!reloaded.opacity_on_ctrl_shift_updown);
+        assert_eq!(reloaded.window_use_on_starting, "window_maximum");
+        assert!(reloaded.window_auto_hide_raytheon);
+        assert_eq!(reloaded.quake_animation_duration, 4);
+        assert_eq!(reloaded.shell, "/bin/zsh");
+        assert!(reloaded.enable_ctrl_flow);
+        assert!(!reloaded.enable_debuginfod);
+        assert_eq!(reloaded.debuginfod_urls, "https://example.test");
+        assert_eq!(
+            reloaded.shortcut("tab/horionzal_split"),
+            "Ctrl+Alt+H",
+            "横向分屏必须写回原版拼错的 horionzal_split 键"
+        );
+    }
+
+    #[test]
+    fn config_compat_reads_legacy_horizontal_split_and_mirrors_it() {
+        let path = scratch("config-legacy-horizontal.conf");
+        fs::write(
+            &path,
+            "[shortcuts/tab/horizontal_split]\nvalue=Ctrl+Alt+H\n",
+        )
+        .expect("写入样本");
+        let mut settings = Settings::load_from(path.clone());
+        assert_eq!(settings.shortcut("tab/horionzal_split"), "Ctrl+Alt+H");
+        settings
+            .shortcuts
+            .insert("tab/horionzal_split".to_string(), "Ctrl+Alt+K".to_string());
+        settings.save().expect("写回配置");
+        let reloaded = ConfigStore::load(path);
+        // 原版键写入；6.5.40 的旧键若已存在也同步，两个版本都能读到新值。
+        assert_eq!(
+            reloaded.get("shortcuts", "tab/horionzal_split").as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+        assert_eq!(
+            reloaded.get("shortcuts", "tab/horizontal_split").as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+    }
+
+    #[test]
+    fn config_compat_reset_to_defaults() {
+        let path = scratch("config-reset.conf");
+        let mut settings = Settings::load_from(path.clone());
+        settings.opacity = 40;
+        settings.special_characters = "x".to_string();
+        settings.window_use_on_starting = "fullscreen".to_string();
+        settings.debuginfod_urls = "https://example.test".to_string();
+        settings
+            .shortcuts
+            .insert("tab/new_tab".to_string(), "Ctrl+T".to_string());
+        settings.reset_to_defaults();
+        assert_eq!(settings.opacity, 100);
+        assert_eq!(settings.special_characters, ":@-./_~");
+        assert_eq!(settings.window_use_on_starting, "window_normal");
+        assert_eq!(settings.debuginfod_urls, "https://debuginfod.deepin.com");
+        assert_eq!(settings.shortcut("tab/new_tab"), "Ctrl+Shift+T");
     }
 
     #[test]
