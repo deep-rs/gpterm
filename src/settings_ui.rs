@@ -462,6 +462,21 @@ pub fn nav_index_for_offset(layout: &Layout, offset: f32) -> usize {
     current
 }
 
+/// 快捷键页所有行的 DSettings 键（T20 创建/同步 KeySequenceEdit 用）。
+pub fn shortcut_keys() -> Vec<&'static str> {
+    let mut keys = Vec::new();
+    for group in GROUPS {
+        for subgroup in group.subgroups {
+            for row in subgroup.rows {
+                if row.kind == RowKind::Shortcut {
+                    keys.push(row.key);
+                }
+            }
+        }
+    }
+    keys
+}
+
 /// 所有会写进 `config.conf` 的 DSettings 键（`hide` 的主题项也列在这里，
 /// 供覆盖测试确认原版 JSON 的每个 option 都有落点）。
 #[cfg(test)]

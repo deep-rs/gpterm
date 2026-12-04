@@ -63,7 +63,9 @@ pub enum TerminalAction {
     FocusPaneDirection(FocusDirection),
     NextTab,
     PreviousTab,
-    SwitchTab(usize),
+    /// `shortcuts.tab.switch_label_win_N`（1..=9）：原版
+    /// `slotShortcutSwitchActivated`，9 且标签数 > 9 时选最后一个。
+    SwitchTabLabel(usize),
     CloseOtherTabs,
     ToggleFullscreen,
     RenameTab,
@@ -1720,6 +1722,31 @@ impl Terminal {
             return;
         }
 
+        // 原版内置 QShortcut（MainWindow::QKEYSEQUENCE_*_BUILTIN），不可改键：
+        // Shift+Ins 粘贴、Ctrl+Ins 复制。
+        if keys::matches_shortcut(
+            "Shift+Ins",
+            &keystroke.key.to_lowercase(),
+            keystroke.modifiers.control,
+            keystroke.modifiers.shift,
+            keystroke.modifiers.alt,
+            keystroke.modifiers.platform,
+        ) {
+            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+            self.paste_text(&text);
+            return;
+        }
+        if keys::matches_shortcut(
+            "Ctrl+Ins",
+            &keystroke.key.to_lowercase(),
+            keystroke.modifiers.control,
+            keystroke.modifiers.shift,
+            keystroke.modifiers.alt,
+            keystroke.modifiers.platform,
+        ) {
+            self.copy_selection(cx);
+            return;
+        }
         if self.matches("terminal/copy", keystroke) {
             self.copy_selection(cx);
             return;
@@ -1772,32 +1799,22 @@ impl Terminal {
             self.action(TerminalAction::NextTab, window, cx);
             return;
         }
-        // Ctrl+Shift+1..9: switch to the N-th tab.
-        if keystroke.modifiers.control && keystroke.modifiers.shift && !keystroke.modifiers.alt {
-            let candidates = [
-                keystroke.key.as_str(),
-                keystroke.key_char.as_deref().unwrap_or(""),
-            ];
-            let mut switched = false;
-            for candidate in candidates {
-                if let Some(digit) = candidate.strip_prefix('f') {
-                    if let Ok(n) = digit.parse::<usize>() {
-                        if (1..=9).contains(&n) {
-                            self.action(TerminalAction::SwitchTab(n - 1), window, cx);
-                            switched = true;
-                            break;
-                        }
-                    }
-                }
-                if let Ok(n) = candidate.parse::<usize>() {
-                    if (1..=9).contains(&n) {
-                        self.action(TerminalAction::SwitchTab(n - 1), window, cx);
-                        switched = true;
-                        break;
-                    }
-                }
-            }
-            if switched {
+        // 切换到标签 1..9 走配置（原版 createNewShotcut("shortcuts.tab.
+        // switch_label_win_N")，不是写死的 Ctrl+Shift+数字）。
+        const SWITCH_LABEL_SHORTCUTS: [&str; 9] = [
+            "tab/switch_label_win_1",
+            "tab/switch_label_win_2",
+            "tab/switch_label_win_3",
+            "tab/switch_label_win_4",
+            "tab/switch_label_win_5",
+            "tab/switch_label_win_6",
+            "tab/switch_label_win_7",
+            "tab/switch_label_win_8",
+            "tab/switch_label_win_9",
+        ];
+        for (index, name) in SWITCH_LABEL_SHORTCUTS.iter().enumerate() {
+            if self.matches(name, keystroke) {
+                self.action(TerminalAction::SwitchTabLabel(index + 1), window, cx);
                 return;
             }
         }

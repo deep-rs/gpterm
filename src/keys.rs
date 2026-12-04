@@ -164,8 +164,61 @@ pub fn encode_with_mode(key: &str, mods: Modifiers, app_cursor: bool) -> Option<
     }
 }
 
+/// Qt/QKeySequence 的键名 → GPUI `Keystroke::key` 的规范名。
+///
+/// 配置里存的是 Qt 形态（`Alt+Ins`/`Ctrl+Del`），GPUI 报的是 `insert`/
+/// `delete`，不转换的话改键后新绑定不会生效。
+fn qt_key_alias(key: &str) -> &str {
+    match key {
+        "ins" | "insert" => "insert",
+        "del" | "delete" => "delete",
+        "pgup" | "pageup" => "pageup",
+        "pgdown" | "pagedown" => "pagedown",
+        "esc" | "escape" => "escape",
+        "return" | "enter" => "enter",
+        "plus" | "add" => "+",
+        other => other,
+    }
+}
+
+/// GPUI 把符号键报成名字（`slash`/`minus`），统一成字符再比较。
+fn gpui_key_alias(key: &str) -> &str {
+    match key {
+        "slash" => "/",
+        "backslash" => "\\",
+        "period" => ".",
+        "comma" => ",",
+        "minus" => "-",
+        "equal" => "=",
+        "semicolon" => ";",
+        "quote" => "'",
+        "grave" => "`",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "add" | "plus" => "+",
+        other => other,
+    }
+}
+
+fn key_matches(want: &str, actual: &str, shift: bool) -> bool {
+    let want = want.to_ascii_lowercase();
+    let actual = actual.to_ascii_lowercase();
+    // Shift 组合下配置存的是符号（`Ctrl+Shift+!`），实际按键是基准字符。
+    let want = if shift {
+        crate::shortcuts::shift_symbol_base(&want)
+            .map(|base| base.to_string())
+            .unwrap_or(want)
+    } else {
+        want
+    };
+    qt_key_alias(&want) == gpui_key_alias(&actual)
+}
+
 /// Return true when a configured shortcut string (for example
 /// `Ctrl+Shift+C`) describes the keystroke currently being processed.
+///
+/// `shortcut_null`（原版清空快捷键后的占位值）永远不匹配：清空后按键要
+/// 继续传给终端，而不是触发旧动作。
 pub fn matches_shortcut(
     spec: &str,
     key: &str,
@@ -175,7 +228,7 @@ pub fn matches_shortcut(
     meta: bool,
 ) -> bool {
     let spec = spec.trim();
-    if spec.is_empty() {
+    if crate::shortcuts::is_disabled(spec) {
         return false;
     }
     let parts: Vec<String> = spec
@@ -191,8 +244,9 @@ pub fn matches_shortcut(
         match part.as_str() {
             "ctrl" | "control" => want_ctrl = true,
             "shift" => want_shift = true,
-            "alt" | "meta" => want_alt = true,
-            "super" | "win" => want_meta = true,
+            "alt" => want_alt = true,
+            // QKeySequence 的 Meta 就是 Super 键；GPUI 报 platform。
+            "meta" | "super" | "win" => want_meta = true,
             "" => {}
             other => {
                 want_key = other.to_string();
@@ -200,18 +254,12 @@ pub fn matches_shortcut(
             }
         }
     }
-    let normalized = key.to_ascii_lowercase();
-    let key_matches = match want_key.as_str() {
-        "?" => normalized == "?" || normalized == "slash" && shift,
-        "space" => normalized == " " || normalized == "space",
-        "plus" | "add" => normalized == "+" || normalized == "add",
-        other => normalized == other,
-    };
-    control == want_ctrl
+    !want_key.is_empty()
+        && control == want_ctrl
         && shift == want_shift
         && alt == want_alt
         && meta == want_meta
-        && key_matches
+        && key_matches(&want_key, key, shift)
 }
 
 #[cfg(test)]
@@ -258,5 +306,38 @@ mod tests {
             encode_with_mode("Up", Modifiers::default(), false),
             Some(b"\x1b[A".to_vec())
         );
+    }
+
+    #[test]
+    fn shortcut_manager_matching_covers_qt_key_names() {
+        // 原版默认值用 Qt 键名（Alt+Ins / Alt+Del），GPUI 报 insert/delete。
+        assert!(matches_shortcut("Alt+Ins", "insert", false, false, true, false));
+        assert!(matches_shortcut("Alt+Del", "delete", false, false, true, false));
+        assert!(matches_shortcut("Ctrl+Tab", "tab", true, false, false, false));
+        // 符号键：配置写 Ctrl+= / Ctrl+-，GPUI 可能报 equal/minus。
+        assert!(matches_shortcut("Ctrl+=", "equal", true, false, false, false));
+        assert!(matches_shortcut("Ctrl+-", "minus", true, false, false, false));
+        assert!(matches_shortcut("Ctrl+Shift+Z", "z", true, true, false, false));
+    }
+
+    #[test]
+    fn shortcut_manager_matching_normalizes_shift_symbols() {
+        // 配置存的是符号（Ctrl+Shift+!），实际按键是数字 + Shift。
+        assert!(matches_shortcut("Ctrl+Shift+!", "1", true, true, false, false));
+        assert!(matches_shortcut("Ctrl+Shift+1", "1", true, true, false, false));
+        // 默认“显示快捷键” Ctrl+Shift+?，GPUI 报 slash。
+        assert!(matches_shortcut("Ctrl+Shift+?", "slash", true, true, false, false));
+        assert!(!matches_shortcut("Ctrl+Shift+?", "slash", true, false, false, false));
+    }
+
+    #[test]
+    fn shortcut_manager_matching_ignores_disabled_and_checks_modifiers() {
+        assert!(!matches_shortcut("shortcut_null", "c", true, false, false, false));
+        assert!(!matches_shortcut("", "c", true, false, false, false));
+        // 多一个修饰键不算匹配。
+        assert!(matches_shortcut("Ctrl+T", "t", true, false, false, false));
+        assert!(!matches_shortcut("Ctrl+T", "t", true, true, false, false));
+        // Meta/Super 键对应 GPUI 的 platform 修饰键。
+        assert!(matches_shortcut("Meta+T", "t", false, false, false, true));
     }
 }

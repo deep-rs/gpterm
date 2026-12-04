@@ -9,6 +9,7 @@ use crate::config::{
 };
 use crate::fonts;
 use crate::settings_ui::{self, RowKind};
+use crate::shortcuts;
 use crate::terminal::{
     ExitDisposition, ExitPolicy, FocusDirection, LaunchOptions, MenuContext, Terminal,
     TerminalAction,
@@ -19,10 +20,10 @@ use crate::window::{self, WindowMode};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
-    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton, ListView,
-    PushButton, ScrollArea, ScrollAreaState, SegmentedControl, SegmentedControlState, Slider,
-    TabBar, TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons,
-    line_edit,
+    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton,
+    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, ListView, PushButton, ScrollArea,
+    ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar, TabBarState, TabItem,
+    Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons, line_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
@@ -33,6 +34,7 @@ use gpui_kit::{
     hsla, px,
 };
 use gpui_kit::Focusable;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// 原版 `MAXWIDGETCOUNT`（src/main/windowsmanager.h）：达到上限后右键菜单
@@ -67,6 +69,14 @@ enum CloseKind {
     OtherTabs,
     Pane,
     OtherPanes,
+}
+
+/// 设置页改快捷键冲突时弹出的提示（原版 Service::showShortcutConflictMsgbox）：
+/// 前缀 + 红色按键 + 后缀，单独一层盖在设置对话框上。
+struct ShortcutConflict {
+    before: &'static str,
+    key: String,
+    after: &'static str,
 }
 
 /// 标签条/“插入”按钮弹出的菜单（QMenu 弹层：窗口级遮罩 + 点击位置锚定）。
@@ -415,6 +425,8 @@ struct Inputs {
     quake: Entity<SliderState>,
     /// `advanced.cursor.cursor_shape`（buttongroup 四选一）
     cursor_shape: Entity<SegmentedControlState>,
+    /// 快捷键页每一行的 KeySequenceEdit（键 = 配置名 `terminal/copy`）。
+    shortcuts: BTreeMap<String, Entity<KeySequenceEditState>>,
     server_name: Entity<InputState>,
     server_address: Entity<InputState>,
     server_port: Entity<InputState>,
@@ -470,8 +482,10 @@ pub struct MainWindow {
     settings_scroll: Entity<ScrollAreaState>,
     /// Shell 下拉项对应的可执行文件路径（下标与 `inputs.shell` 一致）。
     shell_paths: Vec<String>,
-    /// 设置对话框控件的即时生效订阅（下拉/滑杆/文本提交）。
+    /// 设置对话框控件的即时生效订阅（下拉/滑杆/文本提交/快捷键录制）。
     _settings_subscriptions: Vec<gpui_kit::Subscription>,
+    /// 快捷键冲突提示（盖在设置对话框之上，确定后回到设置页）。
+    shortcut_conflict: Option<ShortcutConflict>,
     alert_text: String,
     _search_subscription: gpui_kit::Subscription,
 }
@@ -539,6 +553,24 @@ impl MainWindow {
             .unwrap_or(0);
         let cursor_shape_index = settings.cursor_shape.clamp(0, 3) as usize;
         let quake_value = settings.quake_animation_duration.clamp(2, 9) as f32;
+        // 快捷键页每行一个 KeySequenceEdit；未绑定（shortcut_null）保持提示态。
+        let shortcut_inputs: BTreeMap<String, Entity<KeySequenceEditState>> =
+            settings_ui::shortcut_keys()
+                .into_iter()
+                .map(|key| {
+                    let name = shortcuts::config_name(key);
+                    let value = settings.shortcut(&name).to_string();
+                    let state = cx.new(|cx| {
+                        let mut state =
+                            KeySequenceEditState::new(window, cx).with_hint("输入新快捷键");
+                        if !shortcuts::is_disabled(&value) {
+                            state.set_sequence(&value);
+                        }
+                        state
+                    });
+                    (name, state)
+                })
+                .collect();
         let inputs = Inputs {
             font: cx.new(|cx| {
                 let mut state = ComboBoxState::with_items(font_items, cx);
@@ -590,6 +622,7 @@ impl MainWindow {
                 state.model_mut().set_selected(cursor_shape_index);
                 state
             }),
+            shortcuts: shortcut_inputs,
             server_name: make_input("", "名称", window, cx),
             server_address: make_input("", "主机地址", window, cx),
             server_port: make_input("22", "端口", window, cx),
@@ -679,6 +712,27 @@ impl MainWindow {
                 },
             ));
         }
+        // 快捷键录制：KeySequenceEdit 只捕获键序列，校验/写回/冲突提示都在
+        // 窗口侧完成。事件在组件自己的 update 里同步派发，回调里读写同一实体
+        // 会 double-lease，因此统一 defer 到下一帧。
+        for (name, state) in &inputs.shortcuts {
+            let name = name.clone();
+            let emitter = state.clone();
+            let weak = cx.weak_entity();
+            settings_subscriptions.push(cx.subscribe(
+                state,
+                move |_this, _state, _event: &KeySequenceEvent, cx| {
+                    let name = name.clone();
+                    let emitter = emitter.clone();
+                    let weak = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.apply_shortcut_edit(&name, &emitter, cx);
+                        });
+                    });
+                },
+            ));
+        }
         let settings_scroll = cx.new(|_| ScrollAreaState::default());
         let scroll_observer = settings_scroll.clone();
         settings_subscriptions.push(cx.observe(&scroll_observer, |_, _, cx| {
@@ -754,6 +808,7 @@ impl MainWindow {
             settings_scroll,
             shell_paths,
             _settings_subscriptions: settings_subscriptions,
+            shortcut_conflict: None,
             alert_text: String::new(),
             _search_subscription: search_subscription,
         };
@@ -1492,6 +1547,90 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// 快捷键录制完成（原版 `createShortcutEditOptionHandle` 的
+    /// `editingFinished` 处理）：
+    /// - `Esc` 取消、还原旧值；
+    /// - `Backspace` 清空并写 `shortcut_null`；
+    /// - 其余先做单键/小键盘/内置/设置内/自定义命令冲突校验，通过才写回。
+    fn apply_shortcut_edit(
+        &mut self,
+        name: &str,
+        state: &Entity<KeySequenceEditState>,
+        cx: &mut Context<Self>,
+    ) {
+        let sequence = state
+            .read(cx)
+            .key_sequence()
+            .unwrap_or_default()
+            .to_string();
+        let saved = self.settings.shortcut(name).to_string();
+        if sequence == "Esc" {
+            Self::restore_shortcut_input(state, &saved, cx);
+            return;
+        }
+        if sequence == "Backspace" {
+            state.update(cx, |state, cx| {
+                state.clear();
+                cx.notify();
+            });
+            self.settings
+                .shortcuts
+                .insert(name.to_string(), shortcuts::SHORTCUT_NULL.to_string());
+            self.apply_settings_live(cx);
+            return;
+        }
+        let custom_shortcuts: Vec<String> = self
+            .commands
+            .commands
+            .iter()
+            .map(|command| command.shortcut.clone())
+            .filter(|shortcut| !shortcut.is_empty())
+            .collect();
+        let check = shortcuts::check_shortcut(
+            name,
+            &sequence,
+            self.settings
+                .shortcuts
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+            &custom_shortcuts,
+        );
+        match check {
+            Ok(()) => {
+                self.settings
+                    .shortcuts
+                    .insert(name.to_string(), sequence.clone());
+                self.apply_settings_live(cx);
+                // 写回后按配置重设标签（Return→Enter 等显示替换与配置一致）。
+                Self::restore_shortcut_input(state, &sequence, cx);
+            }
+            Err(problem) => {
+                // 原版先还原界面数据，再弹“快捷键冲突”提示。
+                Self::restore_shortcut_input(state, &saved, cx);
+                let (before, key, after) = shortcuts::conflict_message_parts(problem, &sequence);
+                self.shortcut_conflict = Some(ShortcutConflict { before, key, after });
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把快捷键编辑控件还原成配置值；`shortcut_null` 回到“输入新快捷键”提示态。
+    fn restore_shortcut_input(
+        state: &Entity<KeySequenceEditState>,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.to_string();
+        state.update(cx, |state, cx| {
+            if shortcuts::is_disabled(&value) {
+                state.clear();
+            } else {
+                let _ = state.set_sequence(&value);
+            }
+            cx.notify();
+        });
+    }
+
     /// 提交单个文本类设置（原版 lineedit editingFinished）。
     fn commit_settings_text_field(&mut self, field: SettingsTextField, cx: &mut Context<Self>) {
         match field {
@@ -1638,6 +1777,19 @@ impl MainWindow {
             state.model_mut().set_selected(cursor_shape);
             cx.notify();
         });
+        // 快捷键编辑控件按配置重建标签；清空过的项回到提示态。
+        for (name, state) in &self.inputs.shortcuts {
+            let value = settings.shortcut(name).to_string();
+            let state = state.clone();
+            state.update(cx, |state, cx| {
+                if shortcuts::is_disabled(&value) {
+                    state.clear();
+                } else {
+                    let _ = state.set_sequence(&value);
+                }
+                cx.notify();
+            });
+        }
         let selected_theme = if settings.expand_theme.is_empty() {
             settings.theme.as_str()
         } else {
@@ -1656,9 +1808,20 @@ impl MainWindow {
     }
 
     fn open_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_conflict = None;
         self.sync_settings_dialog(window, cx);
         self.dialog = Some(DialogKind::Settings);
         cx.notify();
+    }
+
+    /// 切到第 `index` 个标签并交还键盘焦点（越界/已是当前标签则不动）。
+    fn switch_to_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index < self.tabs.len() && index != self.active_tab {
+            self.active_tab = index;
+            self.sync_tab_state(cx);
+            self.focus_active_terminal(window, cx);
+            cx.notify();
+        }
     }
 
     fn handle_terminal_action(
@@ -1701,13 +1864,15 @@ impl MainWindow {
                     cx.notify();
                 }
             }
-            TerminalAction::SwitchTab(index) => {
-                if index < self.tabs.len() && index != self.active_tab {
-                    self.active_tab = index;
-                    self.sync_tab_state(cx);
-                    self.focus_active_terminal(window, cx);
-                    cx.notify();
-                }
+            TerminalAction::SwitchTabLabel(label) => {
+                // 原版 slotShortcutSwitchActivated：第 9 个快捷键在标签数
+                // 超过 9 时选最后一个标签。
+                let index = if label == 9 && self.tabs.len() > 9 {
+                    self.tabs.len() - 1
+                } else {
+                    label.saturating_sub(1)
+                };
+                self.switch_to_tab(index, window, cx);
             }
             TerminalAction::CloseOtherTabs => {
                 let keep = self.active_tab;
@@ -2157,6 +2322,50 @@ impl MainWindow {
         self.modal(cx, "settings-dialog", body).into_any_element()
     }
 
+    /// 快捷键冲突提示（原版 `Service::showShortcutConflictMsgbox`）：
+    /// 警告图标 + “快捷键<红色按键>已被占用，请重新设置” + 单个“确定”按钮。
+    fn render_shortcut_conflict(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(conflict) = self.shortcut_conflict.as_ref() else {
+            return div().into_any_element();
+        };
+        let p = cx.dtk_palette().clone();
+        let mut message = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .pt(px(12.))
+            .text_size(px(14.))
+            .text_color(p.text().to_hsla());
+        if !conflict.before.is_empty() {
+            message = message.child(conflict.before);
+        }
+        // 原版用 `rgba(255, 87, 54, 1)` 高亮冲突的按键。
+        message = message.child(
+            div()
+                // 原版 rgba(255, 87, 54, 1) ≈ hsl(9.85°, 100%, 60.6%)。
+                .text_color(hsla(9.8507 / 360.0, 1.0, 0.6059, 1.0))
+                .child(conflict.key.clone()),
+        );
+        message = message.child(conflict.after);
+        let dialog = Dialog::new("shortcut-conflict-dialog")
+            .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
+            .content(message)
+            .button(DialogButton::new("shortcut-conflict-ok", "确定").on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.shortcut_conflict = None;
+                    cx.notify();
+                }),
+            ))
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.shortcut_conflict = None;
+                cx.notify();
+            }));
+        self.modal(cx, "shortcut-conflict-layer", dialog)
+            .into_any_element()
+    }
+
     fn render_settings_sidebar(
         &self,
         layout: &settings_ui::Layout,
@@ -2459,32 +2668,17 @@ impl MainWindow {
                     .into_any_element()
             }
             RowKind::Shortcut => {
-                // DSettings 键 `shortcuts.terminal.copy` → 配置段键
-                // `terminal/copy`（Settings::shortcuts 的存储格式）。
-                let name = row
-                    .key
-                    .strip_prefix("shortcuts.")
-                    .unwrap_or(row.key)
-                    .replace('.', "/");
-                let value = self.settings.shortcut(&name).to_string();
-                div()
-                    .h(px(24.))
-                    .px(px(8.))
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .bg(p.item_background().to_hsla())
-                    .text_color(if value.is_empty() {
-                        p.text_tips().to_hsla()
-                    } else {
-                        p.text().to_hsla()
-                    })
-                    .child(if value.is_empty() {
-                        "无".to_string()
-                    } else {
-                        value
-                    })
-                    .into_any_element()
+                // 原版 KeySequenceEdit：点击进入录制态，按一个组合键后提交
+                // （Esc 取消 / Backspace 清空由窗口侧处理）。
+                let name = shortcuts::config_name(row.key);
+                match self.inputs.shortcuts.get(&name) {
+                    Some(state) => div()
+                        .w(px(260.))
+                        // 行键在设置表里唯一，直接用作元素 id。
+                        .child(KeySequenceEdit::new(row.key, state))
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                }
             }
             RowKind::CursorShape => SegmentedControl::new(
                 "settings-cursor-shape",
@@ -3524,6 +3718,9 @@ impl Render for MainWindow {
             );
         }
         root = root.child(self.render_dialog(window, cx));
+        if self.shortcut_conflict.is_some() {
+            root = root.child(self.render_shortcut_conflict(cx));
+        }
         if self.popup_menu.is_some() {
             root = root.child(self.render_popup_menu(window, cx));
         }
@@ -3535,7 +3732,14 @@ impl Render for MainWindow {
         // gpui-base Root 的 Tab 焦点环由 WindowBorder 一起丢掉（本窗口不挂
         // Root），这里补回 Tab/Shift-Tab 逐焦点移动；终端聚焦时 Tab 先被
         // 终端消费（写入 PTY），不会走到这里。
-        root.on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+        // 快捷键冲突提示是 DDialog 语义：Esc 关闭（设置对话框本身不响应 Esc）。
+        root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && this.shortcut_conflict.is_some() {
+                this.shortcut_conflict = None;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             if event.keystroke.key == "tab" {
                 if event.keystroke.modifiers.shift {
                     window.focus_prev(cx);
