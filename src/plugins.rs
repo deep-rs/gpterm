@@ -147,12 +147,12 @@ impl ServerFormError {
     /// 原版 `showAlertMessage` 文案（zh_CN）。
     pub fn message(&self) -> &'static str {
         match self {
-            ServerFormError::EmptyName => "请输入服务器名称",
-            ServerFormError::LongName => "名称长度不得超过32个字符",
-            ServerFormError::DuplicateName => "该服务器名已存在，请重新输入",
-            ServerFormError::EmptyAddress => "请输入IP地址",
-            ServerFormError::EmptyPort => "请输入端口",
-            ServerFormError::EmptyUser => "请输入用户名",
+            ServerFormError::EmptyName => crate::t!("请输入服务器名称"),
+            ServerFormError::LongName => crate::t!("名称长度不得超过32个字符"),
+            ServerFormError::DuplicateName => crate::t!("该服务器名已存在，请重新输入"),
+            ServerFormError::EmptyAddress => crate::t!("请输入IP地址"),
+            ServerFormError::EmptyPort => crate::t!("请输入端口"),
+            ServerFormError::EmptyUser => crate::t!("请输入用户名"),
         }
     }
 
@@ -223,10 +223,10 @@ pub fn validate_server(
 pub fn validate_group_name(name: &str) -> Option<&'static str> {
     let name = name.trim();
     if name.is_empty() {
-        return Some("请输入分组名称");
+        return Some(crate::t!("请输入分组名称"));
     }
     if utf16_len(name) > MAX_GROUP_NAME_LEN {
-        return Some("名称不能超过30个字符");
+        return Some(crate::t!("名称不能超过30个字符"));
     }
     None
 }
@@ -265,16 +265,19 @@ pub fn group_dialog_servers(cfg: &ServerConfig, group: &str) -> Vec<(String, Str
 pub fn delete_dialog_text(plugin: PluginKind, kind: ItemKind, name: &str) -> (&'static str, String) {
     match kind {
         ItemKind::Group => (
-            "取消服务器组",
-            "取消分组的服务器将返回到服务器列表！".to_string(),
+            crate::t!("取消服务器组"),
+            crate::t!("取消分组的服务器将返回到服务器列表！").to_string(),
         ),
         _ => (
             match plugin {
-                PluginKind::Remote => "删除服务器",
-                PluginKind::Commands => "删除自定义命令",
+                PluginKind::Remote => crate::t!("删除服务器"),
+                PluginKind::Commands => crate::t!("删除自定义命令"),
                 PluginKind::Encoding => "",
             },
-            format!("您确定要删除 {name} 吗？"),
+            crate::i18n::tr_args(
+                "您确定要删除 {} 吗？",
+                &[std::borrow::Cow::Borrowed(name)],
+            ),
         ),
     }
 }
@@ -298,10 +301,10 @@ pub enum CommandFormError {
 impl CommandFormError {
     pub fn message(&self) -> &'static str {
         match self {
-            CommandFormError::EmptyName => "请输入名称",
-            CommandFormError::LongName => "名称长度不得超过32个字符",
-            CommandFormError::EmptyCommand => "请输入命令",
-            CommandFormError::DuplicateName => "该名称已存在，请重新输入",
+            CommandFormError::EmptyName => crate::t!("请输入名称"),
+            CommandFormError::LongName => crate::t!("名称长度不得超过32个字符"),
+            CommandFormError::EmptyCommand => crate::t!("请输入命令"),
+            CommandFormError::DuplicateName => crate::t!("该名称已存在，请重新输入"),
         }
     }
 
@@ -353,8 +356,8 @@ impl PluginKind {
     /// 管理页标题栏/空态用的文案。
     pub fn empty_text(self) -> &'static str {
         match self {
-            PluginKind::Remote => "未添加服务器",
-            PluginKind::Commands => "未添加自定义命令",
+            PluginKind::Remote => crate::t!("未添加服务器"),
+            PluginKind::Commands => crate::t!("未添加自定义命令"),
             PluginKind::Encoding => "",
         }
     }
@@ -431,11 +434,11 @@ impl PanelItem {
 /// 原版 `ServerConfigManager::fillManagePanel`：分组标签 + 分组 + 服务器标签 +
 /// 未分组服务器（已分组的服务器只出现在分组页/搜索结果里）。
 pub fn remote_manage_items(cfg: &ServerConfig) -> Vec<PanelItem> {
-    let mut items = vec![PanelItem::label(ItemKind::GroupLabel, "分组")];
+    let mut items = vec![PanelItem::label(ItemKind::GroupLabel, crate::t!("分组"))];
     for (group, count) in group_counts(cfg) {
         items.push(PanelItem::group(&group, count));
     }
-    items.push(PanelItem::label(ItemKind::ItemLabel, "服务器"));
+    items.push(PanelItem::label(ItemKind::ItemLabel, crate::t!("服务器")));
     for server in cfg.servers.iter().filter(|server| server.group.is_empty()) {
         items.push(PanelItem::server(&server.name, &server.user, &server.address));
     }
@@ -523,7 +526,7 @@ pub fn sort_items(items: &mut [PanelItem]) {
 
 /// 原版搜索结果页标题：`QString("%1：%2").arg(tr("Search"), showText)`。
 pub fn search_label(filter: &str) -> String {
-    format!("搜索：{filter}")
+    crate::i18n::tr_args("搜索：{}", &[std::borrow::Cow::Borrowed(filter)])
 }
 
 /// 原版搜索结果标签颜色（带 40% alpha 的硬编码 RGB，随明暗切换）。
@@ -682,10 +685,10 @@ mod tests {
     #[test]
     fn sort_matches_listview_comparator() {
         let mut items = vec![
-            PanelItem::label(ItemKind::ItemLabel, "服务器"),
+            PanelItem::label(ItemKind::ItemLabel, crate::t!("服务器")),
             PanelItem::server("b", "u", "h"),
             PanelItem::group("g", 1),
-            PanelItem::label(ItemKind::GroupLabel, "分组"),
+            PanelItem::label(ItemKind::GroupLabel, crate::t!("分组")),
             PanelItem::server("a", "u", "h"),
         ];
         sort_items(&mut items);

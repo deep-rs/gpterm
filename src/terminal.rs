@@ -181,7 +181,7 @@ impl ExitPolicy {
                 "Session '{title}' exited with status {code}."
             )),
             // 原版源码串未翻译，zh_CN 下同样显示英文（translations/*.ts 为 unfinished）。
-            _ => ExitFeedback::Hint("Press any keys to exit"),
+            _ => ExitFeedback::Hint(crate::t!("按任意键退出")),
         }
     }
 }
@@ -298,7 +298,7 @@ struct MenuEntry {
 impl MenuEntry {
     fn new(label: &'static str, action: usize) -> Self {
         Self {
-            label,
+            label: crate::i18n::tr(label),
             separator_before: false,
             disabled: false,
             action,
@@ -3375,11 +3375,11 @@ mod exit_policy_tests {
         // keep-open + 0/未知：打印按键退出提示。
         assert_eq!(
             ExitPolicy::new(true).feedback("Terminal", Some(0)),
-            ExitFeedback::Hint("Press any keys to exit")
+            ExitFeedback::Hint(crate::t!("按任意键退出"))
         );
         assert_eq!(
             ExitPolicy::new(true).feedback("Terminal", None),
-            ExitFeedback::Hint("Press any keys to exit")
+            ExitFeedback::Hint(crate::t!("按任意键退出"))
         );
     }
 }

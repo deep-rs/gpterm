@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod config;
 mod fonts;
+mod i18n;
 mod icons;
 mod keys;
 mod plugins;
@@ -102,7 +103,7 @@ pub(crate) fn base_window_options(
     WindowOptions {
         window_bounds,
         titlebar: Some(TitlebarOptions {
-            title: Some(SharedString::from("深度终端")),
+            title: Some(SharedString::from(crate::t!("深度终端"))),
             appears_transparent: true,
             traffic_light_position: None,
         }),
@@ -233,7 +234,10 @@ fn open_terminal_window(
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
         }
-        Err(error) => eprintln!("deepin-terminal: 无法打开窗口: {error}"),
+        Err(error) => eprintln!(
+            "deepin-terminal: {}",
+            crate::i18n::tr_args("无法打开窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
+        ),
     }
 }
 
@@ -297,7 +301,10 @@ fn open_quake_window(
                 });
             });
         }
-        Err(error) => eprintln!("deepin-terminal: 无法打开雷神窗口: {error}"),
+        Err(error) => eprintln!(
+            "deepin-terminal: {}",
+            crate::i18n::tr_args("无法打开雷神窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
+        ),
     }
 }
 
@@ -333,6 +340,13 @@ fn main() {
         cli::print_help(&program);
         return;
     }
+    // DTK/gpui-kit 组件的内置文案（关于对话框 tips 等）与终端 UI 同语言。
+    // 必须在任何窗口/控件创建前设置；rust-i18n 的 locale 是进程级全局。
+    dtk_gpui::widgets::i18n::set_locale(if crate::i18n::is_english() {
+        "en"
+    } else {
+        "zh-CN"
+    });
     let settings = Settings::load();
     // 原版 `Settings` 构造首次运行会创建 customTheme.colorscheme
     //（“自定义主题”菜单项与编辑器都直接读这个文件）。
@@ -353,7 +367,10 @@ fn main() {
         single_instance::Role::BusUnavailable(error) => {
             // 原版 session bus 不可用时 registerService 同样失败，走“已有实例”
             // 分支：尝试转发后退出，不在此进程开窗。
-            eprintln!("deepin-terminal: session bus 不可用: {error}");
+            eprintln!(
+                "deepin-terminal: {}",
+                crate::i18n::tr_args("session bus 不可用: {}", &[std::borrow::Cow::Owned(error.to_string())])
+            );
             let _ = single_instance::forward(&launch_args);
             return;
         }

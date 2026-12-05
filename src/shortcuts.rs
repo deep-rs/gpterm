@@ -251,10 +251,23 @@ where
 /// `快捷键%1已被占用，` + `请重新设置`），按键部分用红色显示。
 pub fn conflict_message_parts(problem: ShortcutProblem, key: &str) -> (&'static str, String, &'static str) {
     let key = message_display_key(key);
-    if problem.is_in_use() {
-        ("快捷键", key, "已被占用，请重新设置")
+    let prefix = if !problem.is_in_use() && crate::i18n::is_english() {
+        "The shortcut "
     } else {
-        ("", key, "为无效快捷键，请重新设置")
+        ""
+    };
+    if problem.is_in_use() {
+        (
+            if crate::i18n::is_english() {
+                "The shortcut "
+            } else {
+                "快捷键"
+            },
+            key,
+            crate::t!("已被占用，请重新设置"),
+        )
+    } else {
+        (prefix, key, crate::t!("为无效快捷键，请重新设置"))
     }
 }
 

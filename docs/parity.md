@@ -82,7 +82,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | ✅ | T26：按 Qt5 `QCommandLineParser`（`ParseAsCompactedShortOptions`）逐项对齐——选项集合仅 `-w/--work-directory`、`-m/--window-mode`、`-e/--execute`、`-C/--run-script`、`-q/--quake-mode`、`--keep-open`、`-h/--help`、`--help-all`、`-v/--version`；支持 `--name=value`、紧凑短选项（`-mnormal`/`-w/tmp`/`-qe echo`）、重复值 last-wins、值选项无条件吞下一个 token、`--` 终止选项；`-e` 仍按原版 `parseExecutePara` 用精确 token 截取命令并在下一个已知选项处停止，仅首参 `parseNestedQString` 拆分。帮助/版本/错误文案与 Qt zh_CN 输出逐字节一致（除 argv[0]）：`--help`/`--help-all` 退出 0，`-v` 输出 `deepin-terminal 6.6.0`，未知选项/缺值/异常值写 stderr 并退出 1，非法 `-m`/`-m` 缺值打印 help 退出 0（原版 `showHelp` 在 `parser.process` 前）。移除 6.5.22 没有的 `-t/--title` 与 `--workdir` 别名。`-q` 已解析，雷神窗口本身 T27 接入。单测 15 项；Xvfb+隔离 bus 实测 `-e`/`-C`/`--keep-open`/`-w`/URL 转发、非法/未知参数不转发、服务入口不校验 help/m 均建窗 |
 | 6.2 | 桌面文件、图标、配色安装 | `src/deepin-terminal.desktop`、`CMakeLists.txt` | `debian/deepin-terminal.desktop`、`debian/rules`、`assets/config/*` | ✅ | T29：桌面文件 1:1 复制 6.5.22——`Exec=deepin-terminal %u`、`TryExec`、`Icon=deepin-terminal`、`Categories=DDE;Utility;System;TerminalEmulator;`、`X-Deepin-Vendor=deepin`、`MimeType=x-scheme-handler/dsg-terminal-exec`、`Actions=new-window;quake-mode;` 及两组 Desktop Action（quake 用 `--quake-mode`），并保留原版全部翻译块。安装落点按原版 CMake：binary→`/usr/bin`、desktop→`/usr/share/applications`、仅 scalable 图标→`/usr/share/icons/hicolor/scalable/apps`、DConfig→`/usr/share/dsg/config/org.deepin.terminal`、debugconfig/logconfig→对应 deepin 目录；配色/内置图标已 `include_str!`/`include_bytes!` 进二进制，删除了无运行时消费者的 `/usr/share/deepin-terminal/{color-schemes,icons}` 安装。`debian/control` 对齐 `Section: utils`、`Architecture: any`、`Depends: expect, zssh`（zssh 拉 lrzsz）。6.5.22 无随包 `.service` 文件，DBus 仍是运行时注册 `com.deepin.terminal.reborn`（T25 对齐），不新增 D-Bus 激活文件。`scripts/check.sh` 新增 desktop/图标/依赖门禁。验证：`update-desktop-database` 后 `xdg-mime query default x-scheme-handler/dsg-terminal-exec` 返回 `deepin-terminal.desktop`；`gio open dsg-terminal-exec://…` 拉起 App 并执行命令（窗口显示 `T29-URL` + Press any keys）；对运行中实例 `gdbus … entry ['-q']` 打开 1600×300 雷神窗。已知差异：6.5.22 的 89MB `deepin-manual` 手册资源未随包（T33 视体积/许可再定） |
-| 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
+| 6.3 | i18n（中英翻译） | `translations/` | `src/i18n.rs` + 全部 UI 调用点 | ✅ | T32：以 6.5.22 `translations/deepin-terminal_zh_CN.ts` 为准生成 270 条 zh→en 对照表（含手工 UI 文案），调用点保留中文并在英文 locale 下查表（缺失回退中文，不 panic）。locale 探测 `LANGUAGE → LC_ALL → LC_MESSAGES → LANG`（`zh*`→中文、`en*`→英文、其余默认中文；单测固定中文）。接线范围：标题栏菜单/主题菜单、标签与终端右键菜单、设置对话框全部分组/行/下拉项/快捷键提示、服务器/分组/命令对话框与校验/删除确认、重命名/自定义主题/关于/帮助、上传/下载提示、关闭终端确认、搜索占位符、窗口模式下拉、CLI `--help`/解析错误（对齐 Qt 英文文案）、窗口创建错误。dtk-gpui 关于对话框 tips 按 DTK `dtkwidget_zh_CN.qm` 改为 版本/主页/描述/致谢/协议，启动时 `set_locale(en|zh-CN)` 与终端 UI 同语言。Xvfb 实测 `LANG=en_US`：标题栏 New window/…/Quit、右键菜单、Settings（Basic/Interface/…）、快捷键帮助、About（Version/Homepage/Description）、关闭确认均为英文；`LANG=zh_CN` 对应界面保持中文；`--help` 与未知选项输出中英两套。144 项单测、`check.sh` 通过 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | ✅ | T30：`dpkg-buildpackage -b -uc -us` 产出 `deepin-terminal_6.6.0_amd64.deb`（9.2MB，Installed-Size 35MB，release 构建 + strip）；`dpkg-deb -c` 仅含 `/usr/bin/deepin-terminal`、desktop、scalable icon、DConfig/debug/log 三个 JSON、changelog/copyright，无 `target/`/`.relay/`/测试脚本；`dpkg-deb -I` 的 Depends 含 `expect, zssh`。解包到临时根后 `--version` 输出 `deepin-terminal 6.6.0`、`--help` 正常、`ldd` 无缺失；用包内 desktop + `XDG_DATA_HOME` 走 `gio open dsg-terminal-exec://…` 拉起包内二进制并执行命令（窗口显示 `DEB-T30`）；DBus `entry ['-q']` 打开 1600×300 雷神窗。本机未安装发行版 `cargo/rustc` deb 包，构建时用 `-d` 跳过 Build-Depends 检查；有完整构建依赖的环境无需该参数 |
 | 6.5 | 单测/门禁 `scripts/check.sh` | `tests/` | `scripts/check.sh`、`src/keys.rs` 单测 | ✅ | `bash scripts/check.sh` 通过（版本一致性/产物入库/零警告/单测） |
 
@@ -145,6 +145,25 @@
 本次唯一发现的偏差：分屏后终端右键菜单被后绘制的兄弟窗格覆盖（原版 QMenu 是屏幕级弹窗）。
 修复：`Terminal::render` 的菜单容器改用 `gpui_kit::deferred()`，在所有常规元素之后绘制；
 单测/构建/`check.sh` 通过，分屏上下窗格与雷神窗菜单均复验。
+
+## T32 中英 i18n 记录（2026-12-05）
+
+- 对照表：`src/i18n.rs` `EN_PAIRS` 270 条，按中文键排序二分查找；`tr()` 返回静态串，
+  `tr_args()` 顺序替换 `{}`（单测同时覆盖中英分支，测试环境固定中文）。
+- 截图证据（Xvfb :200，隔离 HOME/DBus，临时目录 `~/tmp/dt-t32`）：
+  - `en-menu.png`：New window / Custom commands / Remote management / Settings /
+    Theme / Help / About / Quit；
+  - `en-context.png`：Open in file manager / Horizontal split / Vertical split /
+    Close workspace / New tab / Fullscreen / Find / Encoding / Custom commands /
+    Remote management / Settings；
+  - `en-settings2.png`：Basic/Interface/Tab titles/Shortcuts/Advanced/Cursor/Scroll/
+    Window/Shell/Debuginfod 与行文案；
+  - `en-help.png`：Shortcuts 帮助表（New tab/Copy/Paste/Find/Rename title/…）；
+  - `en-about2.png`：About Deepin Terminal / Version / Homepage / Description；
+  - `en-close.png`：Close this terminal? / Cancel / Close；
+  - `zh-about7.png`：关于深度终端 / 版本 / 主页 / 描述。
+- CLI：`LANG=en_US deepin-terminal --help` 输出 `Usage: … [options]` / `Options:`，
+  `--bogus` 输出 `Unknown option 'bogus'.`；中文 locale 保持原 Qt zh_CN 文案。
 
 ## 维护方式
 

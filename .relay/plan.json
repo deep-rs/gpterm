@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T17:36:51+08:00",
+  "updated": "2026-12-05T18:10:42+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -1003,7 +1003,7 @@
       "id": "T32",
       "title": "中英 i18n 接入，去除硬编码文案",
       "milestone": "M8",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T31"
       ],
@@ -1032,7 +1032,7 @@
       "id": "T33",
       "title": "收尾：清理警告、更新文档与最终交接",
       "milestone": "M8",
-      "status": "todo",
+      "status": "doing",
       "depends": [
         "T32"
       ],
@@ -1052,11 +1052,11 @@
       },
       "crash_count": 0,
       "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
+      "claimed_by": "sess_e0b4e55f-4bad-4ea2-afb5-27f51645010b",
+      "claimed_at": "2026-12-05T18:10:42+08:00",
       "result": null,
       "created": "2026-12-03T14:43:53+08:00",
-      "updated": "2026-12-03T14:43:53+08:00"
+      "updated": "2026-12-05T18:10:42+08:00"
     }
   ]
 }

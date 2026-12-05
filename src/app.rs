@@ -752,7 +752,7 @@ impl MainWindow {
         let (shell_items, shell_paths, shell_index) = shell_combo_items(&settings.shell);
         let window_mode_items: Vec<SharedString> = settings_ui::WINDOW_MODE_ITEMS
             .iter()
-            .map(|(_, label)| SharedString::from(*label))
+            .map(|(_, label)| SharedString::from(crate::i18n::tr(*label)))
             .collect();
         let window_mode_index = settings_ui::WINDOW_MODE_ITEMS
             .iter()
@@ -769,7 +769,7 @@ impl MainWindow {
                     let value = settings.shortcut(&name).to_string();
                     let state = cx.new(|cx| {
                         let mut state =
-                            KeySequenceEditState::new(window, cx).with_hint("输入新快捷键");
+                            KeySequenceEditState::new(window, cx).with_hint(crate::t!("输入新快捷键"));
                         if !shortcuts::is_disabled(&value) {
                             state.set_sequence(&value);
                         }
@@ -784,7 +784,7 @@ impl MainWindow {
                 state.model_mut().select(font_index);
                 state
             }),
-            font_size: make_input(&settings.font_size.to_string(), "字号", window, cx),
+            font_size: make_input(&settings.font_size.to_string(), crate::t!("字号"), window, cx),
             shell: cx.new(|cx| {
                 let mut state = ComboBoxState::with_items(shell_items, cx);
                 state.model_mut().select(shell_index);
@@ -941,21 +941,21 @@ impl MainWindow {
             cx.notify();
         }));
 
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
-        let panel_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::t!("搜索")));
+        let panel_search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::t!("搜索")));
         let panel_back_focus = cx.focus_handle();
         let rename_normal = cx.new(|cx| InputState::new(window, cx).placeholder("%n:%d"));
         let rename_remote = cx.new(|cx| InputState::new(window, cx).placeholder("%U%h"));
         // 原版 ServerConfigOptDlg 的字段实体：对话框反复打开时只重置值/选中项。
         let server_inputs = ServerDialogInputs {
-            name: make_input("", "必填", window, cx),
-            address: make_input("", "必填", window, cx),
+            name: make_input("", crate::t!("必填"), window, cx),
+            address: make_input("", crate::t!("必填"), window, cx),
             port: make_input("22", "", window, cx),
-            user: make_input("", "必填", window, cx),
+            user: make_input("", crate::t!("必填"), window, cx),
             password: make_input("", "", window, cx),
             password_echo: Rc::new(Cell::new(EchoMode::Password)),
             private_key: make_input("", "", window, cx),
-            group: cx.new(|cx| EditableComboBoxState::new(window, cx, "无分组")),
+            group: cx.new(|cx| EditableComboBoxState::new(window, cx, crate::t!("无分组"))),
             path: make_input("", "", window, cx),
             command: make_input("", "", window, cx),
             encoding: encoding_combo(cx),
@@ -964,14 +964,14 @@ impl MainWindow {
             delete: key_combo(plugins::DELETE_KEYS, cx),
         };
         let group_name_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("组名称（必填）"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(crate::t!("组名称（必填）")));
         // 原版 CustomCommandOptDlg：名称/命令两个 DLineEdit + DKeySequenceEdit。
         let command_inputs = CommandDialogInputs {
-            name: make_input("", "必填", window, cx),
-            command: make_input("", "必填", window, cx),
+            name: make_input("", crate::t!("必填"), window, cx),
+            command: make_input("", crate::t!("必填"), window, cx),
             shortcut: cx.new(|cx| {
                 KeySequenceEditState::new(window, cx)
-                    .with_hint("输入新快捷键")
+                    .with_hint(crate::t!("输入新快捷键"))
                     .with_alignment_left()
             }),
         };
@@ -1554,7 +1554,7 @@ impl MainWindow {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
-            Err(_) => self_alert(self, "无法打开新窗口", cx),
+            Err(_) => self_alert(self, crate::t!("无法打开新窗口"), cx),
         }
         self.sync_tab_state(cx);
         cx.notify();
@@ -2474,7 +2474,7 @@ impl MainWindow {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
-            Err(_) => self_alert(self, "无法打开新窗口", cx),
+            Err(_) => self_alert(self, crate::t!("无法打开新窗口"), cx),
         }
     }
 
@@ -3107,7 +3107,7 @@ impl MainWindow {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(SharedString::from("选择要上传的文件")),
+            prompt: Some(SharedString::from(crate::t!("选择要上传的文件"))),
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = task.await {
@@ -3135,7 +3135,7 @@ impl MainWindow {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(SharedString::from("选择下载文件的保存目录")),
+            prompt: Some(SharedString::from(crate::t!("选择下载文件的保存目录"))),
         });
         cx.spawn(async move |weak, cx| {
             let Ok(Ok(Some(paths))) = task.await else {
@@ -3677,7 +3677,10 @@ impl MainWindow {
             Err(error) => {
                 self_alert(
                     self,
-                    &format!("无法创建远程连接脚本：{error}"),
+                    &crate::i18n::tr_args(
+                        "无法创建远程连接脚本：{}",
+                        &[std::borrow::Cow::Owned(error.to_string())],
+                    ),
                     cx,
                 );
                 return;
@@ -3794,18 +3797,18 @@ impl MainWindow {
         let leaf_weak = cx.weak_entity();
         TitlebarMenu::new(format!("main-menu-{}", self.menu_seq))
             .items(vec![
-                TitlebarMenuItem::new("新建窗口").action(0),
-                TitlebarMenuItem::new("自定义命令").action(1),
-                TitlebarMenuItem::new("远程管理").action(2),
-                TitlebarMenuItem::new("设置").action(3),
+                TitlebarMenuItem::new(crate::t!("新建窗口")).action(0),
+                TitlebarMenuItem::new(crate::t!("自定义命令")).action(1),
+                TitlebarMenuItem::new(crate::t!("远程管理")).action(2),
+                TitlebarMenuItem::new(crate::t!("设置")).action(3),
                 // 子菜单默认向右展开；主菜单贴在窗口右侧，必须向左展开
                 //（QMenu 在空间不足时的翻转行为）。
-                TitlebarMenuItem::new("主题")
+                TitlebarMenuItem::new(crate::t!("主题"))
                     .children(theme_items)
                     .separator_before(),
-                TitlebarMenuItem::new("帮助").action(5).separator_before(),
-                TitlebarMenuItem::new("关于").action(6),
-                TitlebarMenuItem::new("退出").action(7),
+                TitlebarMenuItem::new(crate::t!("帮助")).action(5).separator_before(),
+                TitlebarMenuItem::new(crate::t!("关于")).action(6),
+                TitlebarMenuItem::new(crate::t!("退出")).action(7),
             ])
             .open_submenu(self.menu_submenu)
             .submenu_left(true)
@@ -4206,7 +4209,7 @@ impl MainWindow {
                     .gap(px(plugins::SPACE as f32))
                     .px(px(plugins::SPACE as f32))
                     .child(
-                        PushButton::new("panel-add-server", "添加服务器")
+                        PushButton::new("panel-add-server", crate::t!("添加服务器"))
                             .stretch()
                             .on_click(move |_, window, cx| {
                                 let _ = add_server.update(cx, |this, cx| {
@@ -4215,7 +4218,7 @@ impl MainWindow {
                             }),
                     )
                     .child(
-                        PushButton::new("panel-add-group", "添加分组")
+                        PushButton::new("panel-add-group", crate::t!("添加分组"))
                             .stretch()
                             .on_click(move |_, window, cx| {
                                 let _ = add_group.update(cx, |this, cx| {
@@ -4230,7 +4233,7 @@ impl MainWindow {
                 div()
                     .px(px(plugins::SPACE as f32))
                     .child(
-                        PushButton::new("panel-add-command", "添加命令")
+                        PushButton::new("panel-add-command", crate::t!("添加命令"))
                             .stretch()
                             .on_click(move |_, window, cx| {
                                 let _ = add_command.update(cx, |this, cx| {
@@ -4924,7 +4927,7 @@ impl MainWindow {
                     .text_size(px(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_title().to_hsla())
-                    .child("设置"),
+                    .child(crate::t!("设置")),
             )
             .child(div().flex_1())
             .child(
@@ -4993,7 +4996,7 @@ impl MainWindow {
         let dialog = Dialog::new("shortcut-conflict-dialog")
             .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
             .content(message)
-            .button(DialogButton::new("shortcut-conflict-ok", "确定").on_click(
+            .button(DialogButton::new("shortcut-conflict-ok", crate::t!("确定")).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.shortcut_conflict = None;
                     cx.notify();
@@ -5043,7 +5046,7 @@ impl MainWindow {
                     } else {
                         p.text().to_hsla()
                     })
-                    .child(entry.label)
+                    .child(crate::i18n::tr(entry.label))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
                             this.settings_scroll.update(cx, |state, cx| {
@@ -5080,7 +5083,7 @@ impl MainWindow {
                             .text_size(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_title().to_hsla())
-                            .child(layout.group.label),
+                            .child(crate::i18n::tr(layout.group.label)),
                     )
                     .child(div().flex_1().h(px(1.)).bg(p.frame_border().to_hsla())),
             );
@@ -5109,7 +5112,7 @@ impl MainWindow {
                             .text_size(px(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_title().to_hsla())
-                            .child(subgroup.subgroup.label),
+                            .child(crate::i18n::tr(subgroup.subgroup.label)),
                     )
                     .child(rows),
             );
@@ -5145,7 +5148,7 @@ impl MainWindow {
                     div()
                         .w(px(200.))
                         .text_color(p.text().to_hsla())
-                        .child(row.label),
+                        .child(crate::i18n::tr(row.label)),
                 )
                 .child(
                     div()
@@ -5184,7 +5187,7 @@ impl MainWindow {
         };
         let key = row.key;
         CheckBox::new(key)
-            .label(row.label)
+            .label(crate::i18n::tr(row.label))
             .checked(checked)
             .on_change(cx.listener(move |this, checked, _, cx| {
                 match key {
@@ -5300,7 +5303,7 @@ impl MainWindow {
                             "settings-insert-remote"
                         } else {
                             "settings-insert-normal"
-                        }, "插入")
+                        }, crate::t!("插入"))
                         .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                             let position = click_event_position(event);
                             this.open_popup(PopupKind::InsertSettings(which), position, cx);
@@ -5343,14 +5346,14 @@ impl MainWindow {
                     div()
                         .text_size(px(12.))
                         .text_color(p.text_tips().to_hsla())
-                        .child("快速"),
+                        .child(crate::t!("快速")),
                 )
                 .child(Slider::new(&self.inputs.quake).length(200.0).ticks(8))
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(p.text_tips().to_hsla())
-                        .child("慢速"),
+                        .child(crate::t!("慢速")),
                 )
                 .into_any_element(),
             RowKind::Checkbox => div().into_any_element(),
@@ -5367,7 +5370,7 @@ impl MainWindow {
             .child(
                 div()
                     .max_w(px(settings_ui::RESET_MAX_WIDTH))
-                    .child(PushButton::new("settings-reset", "恢复默认").on_click(
+                    .child(PushButton::new("settings-reset", crate::t!("恢复默认")).on_click(
                         cx.listener(|this, _, window, cx| this.reset_settings(window, cx)),
                     )),
             )
@@ -5376,16 +5379,16 @@ impl MainWindow {
 
     fn render_help_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let lines = [
-            "新建标签页      Ctrl+Shift+T",
-            "关闭标签页      Alt+W",
-            "复制            Ctrl+Shift+C",
-            "粘贴            Ctrl+Shift+V",
-            "查找            Ctrl+Alt+F",
-            "新建水平分屏    Ctrl+Shift+H",
-            "新建垂直分屏    Ctrl+Shift+J",
-            "重命名标题      F2",
-            "全屏            F11",
-            "设置            菜单 → 设置",
+            crate::t!("新建标签页      Ctrl+Shift+T"),
+            crate::t!("关闭标签页      Alt+W"),
+            crate::t!("复制            Ctrl+Shift+C"),
+            crate::t!("粘贴            Ctrl+Shift+V"),
+            crate::t!("查找            Ctrl+Alt+F"),
+            crate::t!("新建水平分屏    Ctrl+Shift+H"),
+            crate::t!("新建垂直分屏    Ctrl+Shift+J"),
+            crate::t!("重命名标题      F2"),
+            crate::t!("全屏            F11"),
+            crate::t!("设置            菜单 → 设置"),
         ];
         let mut body = div()
             .flex()
@@ -5393,13 +5396,13 @@ impl MainWindow {
             .gap(px(4.))
             .p(px(18.))
             .w(px(460.))
-            .child(div().text_xl().child("快捷键"));
+            .child(div().text_xl().child(crate::t!("快捷键")));
         for line in lines {
             body = body.child(div().child(line));
         }
         body = body.child(
             div().flex().justify_end().mt(px(10.)).child(
-                PushButton::new("help-close", "关闭").on_click(cx.listener(|this, _, _, cx| {
+                PushButton::new("help-close", crate::t!("关闭")).on_click(cx.listener(|this, _, _, cx| {
                     this.dialog = None;
                     cx.notify();
                 })),
@@ -5424,16 +5427,16 @@ impl MainWindow {
             .gap(px(10.))
             .p(px(18.))
             .w(px(459.))
-            .child(div().text_xl().child("重命名标题"))
+            .child(div().text_xl().child(crate::t!("重命名标题")))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().w(px(120.)).child("标签标题格式"))
+                    .child(div().w(px(120.)).child(crate::t!("标签标题格式")))
                     .child(dialog_field(&normal, 172., cx))
                     .child(
-                        PushButton::new("rename-insert-normal", "插入").on_click(
+                        PushButton::new("rename-insert-normal", crate::t!("插入")).on_click(
                             move |event: &gpui_kit::ClickEvent, _, cx| {
                                 let position = click_event_position(event);
                                 let _ = normal_insert_weak.update(cx, |this, cx| {
@@ -5448,10 +5451,10 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().w(px(120.)).child("远程标签标题格式"))
+                    .child(div().w(px(120.)).child(crate::t!("远程标签标题格式")))
                     .child(dialog_field(&remote, 172., cx))
                     .child(
-                        PushButton::new("rename-insert-remote", "插入").on_click(
+                        PushButton::new("rename-insert-remote", crate::t!("插入")).on_click(
                             move |event: &gpui_kit::ClickEvent, _, cx| {
                                 let position = click_event_position(event);
                                 let _ = remote_insert_weak.update(cx, |this, cx| {
@@ -5468,7 +5471,7 @@ impl MainWindow {
                     .gap(px(8.))
                     .mt(px(10.))
                     .child(
-                        PushButton::new("rename-cancel", "取消").on_click(cx.listener(
+                        PushButton::new("rename-cancel", crate::t!("取消")).on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.dialog = None;
                                 this.popup_menu = None;
@@ -5479,7 +5482,7 @@ impl MainWindow {
                             },
                         )),
                     )
-                    .child(PushButton::suggest("rename-confirm", "确定").on_click(
+                    .child(PushButton::suggest("rename-confirm", crate::t!("确定")).on_click(
                         move |_, window, cx| {
                             let normal = normal_input.read(cx).value().to_string();
                             let remote = remote_input.read(cx).value().to_string();
@@ -5582,11 +5585,11 @@ impl MainWindow {
             .flex_row()
             .items_center()
             .mt(px(28.))
-            .child(div().w(px(90.)).child("主题风格："))
+            .child(div().w(px(90.)).child(crate::t!("主题风格：")))
             .child(div().w(px(30.)))
             .child(div().w(px(74.)).child(
                 RadioButton::new("custom-theme-style-light")
-                    .label("浅色")
+                    .label(crate::t!("浅色"))
                     .checked(draft.light_ui())
                     .on_change(move |checked, _, cx| {
                         if !*checked {
@@ -5603,7 +5606,7 @@ impl MainWindow {
             .child(div().w(px(24.)))
             .child(div().w(px(74.)).child(
                 RadioButton::new("custom-theme-style-dark")
-                    .label("深色")
+                    .label(crate::t!("深色"))
                     .checked(!draft.light_ui())
                     .on_change(move |checked, _, cx| {
                         if !*checked {
@@ -5650,14 +5653,14 @@ impl MainWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(div().w(px(114.)).child("前景色："))
+                    .child(div().w(px(114.)).child(crate::t!("前景色：")))
                     .child(swatch(
                         "custom-theme-foreground",
                         theme::CustomColor::Foreground,
                         draft.color(theme::CustomColor::Foreground),
                     ))
                     .child(div().w(px(62.)))
-                    .child(div().w(px(114.)).child("背景色："))
+                    .child(div().w(px(114.)).child(crate::t!("背景色：")))
                     .child(swatch(
                         "custom-theme-background",
                         theme::CustomColor::Background,
@@ -5670,14 +5673,14 @@ impl MainWindow {
                     .flex_row()
                     .items_center()
                     .mt(px(14.))
-                    .child(div().w(px(114.)).child("提示符PS1："))
+                    .child(div().w(px(114.)).child(crate::t!("提示符PS1：")))
                     .child(swatch(
                         "custom-theme-ps1",
                         theme::CustomColor::Ps1,
                         draft.color(theme::CustomColor::Ps1),
                     ))
                     .child(div().w(px(62.)))
-                    .child(div().w(px(114.)).child("提示符PS2："))
+                    .child(div().w(px(114.)).child(crate::t!("提示符PS2：")))
                     .child(swatch(
                         "custom-theme-ps2",
                         theme::CustomColor::Ps2,
@@ -5708,7 +5711,7 @@ impl MainWindow {
                             .text_center()
                             .text_size(px(14.))
                             .text_color(title_color.hsla())
-                            .child("自定义主题"),
+                            .child(crate::t!("自定义主题")),
                     )
                     .child(
                         IconButton::new("custom-theme-close", DtkIcon::from_theme("window-close"))
@@ -5736,7 +5739,7 @@ impl MainWindow {
                             .mt(px(18.))
                             .child(
                                 div().w(px(209.)).flex().child(
-                                    PushButton::new("custom-theme-cancel", "取 消")
+                                    PushButton::new("custom-theme-cancel", crate::t!("取 消"))
                                         .stretch()
                                         .on_click(move |_, _, cx| {
                                             let _ = cancel_weak.update(cx, |this, cx| {
@@ -5753,7 +5756,7 @@ impl MainWindow {
                             )
                             .child(
                                 div().w(px(209.)).flex().child(
-                                    PushButton::suggest("custom-theme-confirm", "确 定")
+                                    PushButton::suggest("custom-theme-confirm", crate::t!("确 定"))
                                         .stretch()
                                         .on_click(move |_, _, cx| {
                                             let _ = confirm_weak.update(cx, |this, cx| {
@@ -5823,14 +5826,14 @@ impl MainWindow {
             .gap(px(10.))
             .p(px(18.))
             .w(px(300.))
-            .child(div().text_xl().child("选择颜色"))
+            .child(div().text_xl().child(crate::t!("选择颜色")))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().child("当前颜色："))
+                    .child(div().child(crate::t!("当前颜色：")))
                     .child(
                         div()
                             .w(px(34.))
@@ -5845,7 +5848,7 @@ impl MainWindow {
             .child(grid)
             .child(
                 div().flex().justify_end().child(
-                    PushButton::new("custom-theme-color-cancel", "取 消").on_click(
+                    PushButton::new("custom-theme-color-cancel", crate::t!("取 消")).on_click(
                         move |_, _, cx| {
                             let _ = cancel_weak.update(cx, |this, cx| {
                                 if let Some(editor) = this.custom_theme.as_mut() {
@@ -5894,21 +5897,21 @@ impl MainWindow {
         let item_weak = cx.weak_entity();
         let items: Vec<TitlebarMenuItem> = match popup.kind {
             PopupKind::Tab(_) => vec![
-                TitlebarMenuItem::new("关闭标签页").action(0),
-                TitlebarMenuItem::new("关闭其他标签页")
+                TitlebarMenuItem::new(crate::t!("关闭标签页")).action(0),
+                TitlebarMenuItem::new(crate::t!("关闭其他标签页"))
                     .action(1)
                     .disabled(self.tabs.len() < 2),
-                TitlebarMenuItem::new("重命名标题").action(2),
+                TitlebarMenuItem::new(crate::t!("重命名标题")).action(2),
             ],
             PopupKind::Insert(0) | PopupKind::InsertSettings(0) => NORMAL_INSERT_ITEMS
                 .iter()
                 .enumerate()
-                .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
+                .map(|(i, (label, _))| TitlebarMenuItem::new(crate::i18n::tr(label)).action(i))
                 .collect(),
             PopupKind::Insert(_) | PopupKind::InsertSettings(_) => REMOTE_INSERT_ITEMS
                 .iter()
                 .enumerate()
-                .map(|(i, (label, _))| TitlebarMenuItem::new(*label).action(i))
+                .map(|(i, (label, _))| TitlebarMenuItem::new(crate::i18n::tr(label)).action(i))
                 .collect(),
         };
         let width = dtk_gpui::widgets::menu_width_for_items(
@@ -6027,17 +6030,17 @@ impl MainWindow {
             Some(DialogKind::About) => {
                 let product_icon = crate::icons::app_icon(128.0, window, cx);
                 AboutDialog::new("about-dialog")
-                    .title("关于深度终端")
+                    .title(crate::t!("关于深度终端"))
                     .product_icon(product_icon)
-                    .product_name("深度终端")
+                    .product_name(crate::t!("深度终端"))
                     .version("6.6.0")
-                    .description(
+                    .description(crate::t!(
                         "深度终端是深度科技为深度操作系统量身打造的终端模拟器，\
-                         支持分屏、远程管理、自定义主题等特性。",
-                    )
-                    .website_name("深度科技")
+                         支持分屏、远程管理、自定义主题等特性。"
+                    ))
+                    .website_name(crate::t!("深度科技"))
                     .website_link("https://www.deepin.org/")
-                    .license("本程序遵循 GPL-3.0-or-later 授权协议发布。")
+                    .license(crate::t!("本程序遵循 GPL-3.0-or-later 授权协议发布。"))
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
@@ -6056,20 +6059,20 @@ impl MainWindow {
                 let (title, message) =
                     plugins::delete_dialog_text(target.plugin, target.kind, &target.name);
                 let from_edit = target.from_edit;
-                let ok_label = if from_edit { "确 认" } else { "删 除" };
+                let ok_label = if from_edit { crate::t!("确 认") } else { crate::t!("删 除") };
                 let weak = cx.weak_entity();
                 let mut dialog = Dialog::new("confirm-delete-item")
                     .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)));
                 dialog = if from_edit {
                     // 原版编辑对话框的删除链接：`dlgDelete->setTitle(...)`，
                     // 无正文，按钮是 取消 / 确认。
-                    dialog.title(format!("您确定要删除 {} 吗？", target.name))
+                    dialog.title(crate::i18n::tr_args("您确定要删除 {} 吗？", &[std::borrow::Cow::Borrowed(target.name.as_str())]))
                 } else {
                     dialog.title(title).message(message)
                 };
                 let dialog = dialog
                     .button(
-                        DialogButton::new("confirm-delete-cancel", "取 消").on_click(
+                        DialogButton::new("confirm-delete-cancel", crate::t!("取 消")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
                                 this.focus_panel_list_deferred(cx);
@@ -6109,13 +6112,13 @@ impl MainWindow {
                     .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)))
                     .title(title)
                     .message(message)
-                    .button(DialogButton::new("confirm-close-cancel", "取消").on_click(
+                    .button(DialogButton::new("confirm-close-cancel", crate::t!("取消")).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.dialog = None;
                             cx.notify();
                         }),
                     ))
-                    .button(DialogButton::warning("confirm-close-ok", "关闭").on_click(
+                    .button(DialogButton::warning("confirm-close-ok", crate::t!("关闭")).on_click(
                         move |_, _, cx| {
                             let _ = confirm_weak.update(cx, |this, cx| {
                                 this.dialog = None;
@@ -6147,9 +6150,9 @@ impl MainWindow {
             Some(DialogKind::Alert(message)) => {
                 let message = message.clone();
                 let dialog = Dialog::new("alert-dialog")
-                    .title("提示")
+                    .title(crate::t!("提示"))
                     .message(message)
-                    .button(DialogButton::new("alert-ok", "确定"))
+                    .button(DialogButton::new("alert-ok", crate::t!("确定")))
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
@@ -6193,7 +6196,7 @@ impl MainWindow {
                 .flex()
                 .items_center()
                 .text_size(px(14.))
-                .child(text)
+                .child(crate::i18n::tr(text))
         };
 
         let close_weak = cx.weak_entity();
@@ -6210,7 +6213,7 @@ impl MainWindow {
                     .justify_center()
                     .text_size(px(16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(if editing { "编辑服务器" } else { "添加服务器" }),
+                    .child(if editing { crate::t!("编辑服务器") } else { crate::t!("添加服务器") }),
             )
             .child(
                 IconButton::new("server-dialog-close", DtkIcon::from_theme("window-close")).on_click(
@@ -6272,7 +6275,7 @@ impl MainWindow {
                         plugins::ServerField::Address,
                         dialog_field(&inputs.address, 169., cx).into_any_element(),
                     ))
-                    .child(div().w(px(48.)).text_size(px(14.)).child("端口："))
+                    .child(div().w(px(48.)).text_size(px(14.)).child(crate::t!("端口：")))
                     .child(wrap(
                         plugins::ServerField::Port,
                         dialog_field(&inputs.port, 70., cx).into_any_element(),
@@ -6319,7 +6322,7 @@ impl MainWindow {
                                     files: true,
                                     directories: false,
                                     multiple: false,
-                                    prompt: Some(SharedString::from("选择私钥文件")),
+                                    prompt: Some(SharedString::from(crate::t!("选择私钥文件"))),
                                 });
                                 let input = private_key_input.clone();
                                 cx.spawn(async move |cx| {
@@ -6427,7 +6430,7 @@ impl MainWindow {
                             .cursor_pointer()
                             .text_color(red)
                             .text_size(px(14.))
-                            .child("删除服务器")
+                            .child(crate::t!("删除服务器"))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = del_weak.update(cx, |this, cx| {
@@ -6447,7 +6450,7 @@ impl MainWindow {
             let adv_weak = cx.weak_entity();
             form = form.child(
                 div().h(px(30.)).flex().justify_center().child(
-                    CommandLinkButton::new("server-advanced", "高级选项").on_click(
+                    CommandLinkButton::new("server-advanced", crate::t!("高级选项")).on_click(
                         move |_, _, cx| {
                             let _ = adv_weak.update(cx, |this, cx| {
                                 if let Some(DialogKind::ServerConfig(dialog)) =
@@ -6472,7 +6475,7 @@ impl MainWindow {
             .px(px(10.))
             .pb(px(10.))
             .child(
-                PushButton::new("server-cancel", "取 消")
+                PushButton::new("server-cancel", crate::t!("取 消"))
                     .stretch()
                     .on_click(move |_, _, cx| {
                         let _ = cancel_weak.update(cx, |this, cx| {
@@ -6483,7 +6486,7 @@ impl MainWindow {
                     }),
             )
             .child(
-                PushButton::suggest("server-save", if editing { "保 存" } else { "添 加" })
+                PushButton::suggest("server-save", if editing { crate::t!("保 存") } else { crate::t!("添 加") })
                     .stretch()
                     .on_click(move |_, window, cx| {
                         let _ =
@@ -6533,8 +6536,8 @@ impl MainWindow {
             let ok_weak = cx.weak_entity();
             let alert = Dialog::new("server-duplicate-alert")
                 .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
-                .title("该服务器名已存在，请重新输入")
-                .button(DialogButton::new("server-duplicate-ok", "确 定").on_click(
+                .title(crate::t!("该服务器名已存在，请重新输入"))
+                .button(DialogButton::new("server-duplicate-ok", crate::t!("确 定")).on_click(
                     move |_, _, cx| {
                         let _ = ok_weak.update(cx, |this, cx| {
                             if let Some(DialogKind::ServerConfig(dialog)) = this.dialog.as_mut()
@@ -6592,7 +6595,7 @@ impl MainWindow {
                     .justify_center()
                     .text_size(px(16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(if editing { "编辑分组" } else { "添加分组" }),
+                    .child(if editing { crate::t!("编辑分组") } else { crate::t!("添加分组") }),
             )
             .child(
                 IconButton::new("group-dialog-close", DtkIcon::from_theme("window-close")).on_click(
@@ -6713,7 +6716,7 @@ impl MainWindow {
             .px(px(10.))
             .pb(px(10.))
             .child(
-                PushButton::new("group-cancel", "取 消")
+                PushButton::new("group-cancel", crate::t!("取 消"))
                     .stretch()
                     .on_click(move |_, _, cx| {
                         let _ = cancel_weak.update(cx, |this, cx| {
@@ -6724,7 +6727,7 @@ impl MainWindow {
                     }),
             )
             .child(
-                PushButton::suggest("group-save", if editing { "保 存" } else { "添 加" })
+                PushButton::suggest("group-save", if editing { crate::t!("保 存") } else { crate::t!("添 加") })
                     .stretch()
                     .on_click(move |_, window, cx| {
                         let _ = save_weak.update(cx, |this, cx| this.save_group_dialog(window, cx));
@@ -6794,7 +6797,7 @@ impl MainWindow {
                     .justify_center()
                     .text_size(px(16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(if editing { "编辑命令" } else { "添加命令" }),
+                    .child(if editing { crate::t!("编辑命令") } else { crate::t!("添加命令") }),
             )
             .child(
                 IconButton::new("command-dialog-close", DtkIcon::from_theme("window-close"))
@@ -6819,7 +6822,7 @@ impl MainWindow {
                     div()
                         .w(px(width - 28. - 30. - 285.))
                         .text_size(px(16.))
-                        .child(label),
+                        .child(crate::i18n::tr(label)),
                 )
                 .child(div().w(px(285.)).h(px(h)).child(field))
         };
@@ -6864,7 +6867,7 @@ impl MainWindow {
             .px(px(10.))
             .pb(px(10.))
             .child(
-                PushButton::new("command-cancel", "取 消")
+                PushButton::new("command-cancel", crate::t!("取 消"))
                     .stretch()
                     .on_click(move |_, _, cx| {
                         let _ = cancel_weak.update(cx, |this, cx| {
@@ -6876,7 +6879,7 @@ impl MainWindow {
             )
             .child(divider)
             .child(
-                PushButton::suggest("command-save", if editing { "保 存" } else { "添 加" })
+                PushButton::suggest("command-save", if editing { crate::t!("保 存") } else { crate::t!("添 加") })
                     .stretch()
                     .on_click(move |_, window, cx| {
                         let _ = save_weak
@@ -6923,7 +6926,7 @@ impl MainWindow {
                                     cx.notify();
                                 });
                             })
-                            .child("删除命令"),
+                            .child(crate::t!("删除命令")),
                     ),
             );
         }
@@ -6969,8 +6972,8 @@ impl MainWindow {
             let ok_weak = cx.weak_entity();
             let alert = Dialog::new("command-duplicate-alert")
                 .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
-                .title("该名称已存在，请重新输入")
-                .button(DialogButton::new("command-duplicate-ok", "确 定").on_click(
+                .title(crate::t!("该名称已存在，请重新输入"))
+                .button(DialogButton::new("command-duplicate-ok", crate::t!("确 定")).on_click(
                     move |_, _, cx| {
                         let _ = ok_weak.update(cx, |this, cx| {
                             if let Some(DialogKind::CommandConfig(dialog)) =
@@ -7122,9 +7125,6 @@ fn select_combo(state: &Entity<ComboBoxState>, value: &str, cx: &mut Context<Mai
 
 /// 原版 `:/other/ssh_login.sh` 模板（expect 脚本，执行时自删）。
 const SSH_LOGIN_TEMPLATE: &str = include_str!("../assets/other/ssh_login.sh");
-/// 原版 `RemoteManagementPlugin::createShellFile` 拼在远端命令前的提示。
-const SSH_RZ_WARNING: &str =
-    "在您使用右键菜单进行上传和下载文件之前， 请先确保服务器已经安装了 rz和sz 命令。";
 
 /// 原版 `RemoteManagementPlugin::createShellFile`：把服务器配置写进临时
 /// expect 脚本，返回要发给终端的完整命令行。
@@ -7139,7 +7139,8 @@ fn ssh_login_command(entry: &crate::config::ServerEntry) -> std::io::Result<Stri
     } else {
         "NoPrivateKeyPath"
     };
-    let mut remote_command = format!("echo {SSH_RZ_WARNING} && ");
+    let warning = crate::t!("在您使用右键菜单进行上传和下载文件之前， 请先确保服务器已经安装了 rz和sz 命令。");
+    let mut remote_command = format!("echo {warning} && ");
     if !entry.path.is_empty() {
         remote_command.push_str("cd ");
         remote_command.push_str(&entry.path);
@@ -7259,8 +7260,11 @@ fn running_terminal_count(tab: &TabState, cx: &App) -> usize {
 /// 单进程与多进程的译文相同，只是源串不同。
 fn close_confirm_text(_kind: CloseKind, count: usize) -> (&'static str, String) {
     (
-        "关闭此终端？",
-        format!("该终端中仍然有{count}个进程在运行，关闭终端将杀死进程。"),
+        crate::t!("关闭此终端？"),
+        crate::i18n::tr_args(
+            "该终端中仍然有{}个进程在运行，关闭终端将杀死进程。",
+            &[std::borrow::Cow::Owned(count.to_string())],
+        ),
     )
 }
 
@@ -7309,7 +7313,7 @@ impl Render for MainWindow {
             .tabs
             .get(self.active_tab)
             .map(|t| t.title.clone())
-            .unwrap_or_else(|| "深度终端".to_string());
+            .unwrap_or_else(|| crate::t!("深度终端").to_string());
         window.set_window_title(&active_title);
         let tab_weak = weak.clone();
         let tabbar = TabBar::new("main-tabbar", &self.tab_state)

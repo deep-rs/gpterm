@@ -170,7 +170,7 @@ fn extract_execute(args: Vec<String>) -> (Option<Vec<String>>, Vec<String>) {
 }
 
 fn unknown_option(name: &str) -> String {
-    format!("未知选项“{name}”。")
+    crate::i18n::tr_args("未知选项“{}”。", &[std::borrow::Cow::Borrowed(name)])
 }
 
 fn unknown_compact_options(chars: &[char]) -> String {
@@ -182,15 +182,15 @@ fn unknown_compact_options(chars: &[char]) -> String {
         .map(char::to_string)
         .collect::<Vec<_>>()
         .join(", ");
-    format!("未知选项：{list}。")
+    crate::i18n::tr_args("未知选项：{}。", &[std::borrow::Cow::Borrowed(&list)])
 }
 
 fn missing_value(option: &str) -> String {
-    format!("“{option}”之后缺少值。")
+    crate::i18n::tr_args("“{}”之后缺少值。", &[std::borrow::Cow::Borrowed(option)])
 }
 
 fn unexpected_value(option: &str) -> String {
-    format!("“{option}”之后的异常值。")
+    crate::i18n::tr_args("“{}”之后的异常值。", &[std::borrow::Cow::Borrowed(option)])
 }
 
 fn assign_value(cli: &mut Cli, compact_execute: &mut Vec<String>, option: ValueOption, value: String) {
@@ -351,20 +351,32 @@ where
 
 /// 原版 `QCommandLineParser::showHelp` 的等价输出（zh_CN，80 列换行）。
 pub fn print_help(program: &str) {
-    println!("用法：{program} [选项]");
-    println!("终端是一款集工作区、多窗口、远程管理、雷神模式等功能的高级终端模拟器。");
+    println!(
+        "{}",
+        crate::i18n::tr_args(
+            "用法：{} [选项]",
+            &[std::borrow::Cow::Borrowed(program)],
+        )
+    );
+    println!(
+        "{}",
+        crate::t!("终端是一款集工作区、多窗口、远程管理、雷神模式等功能的高级终端模拟器。")
+    );
     println!();
-    println!("选项：");
-    println!("  -h, --help                      在命令行选项上显示帮助。");
-    println!("  --help-all                      显示包括 Qt 特有选项的帮助。");
-    println!("  -v, --version                   显示版本信息。");
-    println!("  -w, --work-directory <path>     设置终端的启动目录");
-    println!("  -e, --execute <command>         在终端中运行⼀个程序");
-    println!("  -q, --quake-mode                设置终端以雷神模式启动");
-    println!("  -m, --window-mode <state-mode>  设置终端开启的模式 (normal, maximum, fullscreen,");
+    println!("{}", crate::t!("选项："));
+    println!("  -h, --help                      {}", crate::t!("在命令行选项上显示帮助。"));
+    println!("  --help-all                      {}", crate::t!("显示包括 Qt 特有选项的帮助。"));
+    println!("  -v, --version                   {}", crate::t!("显示版本信息。"));
+    println!("  -w, --work-directory <path>     {}", crate::t!("设置终端的启动目录"));
+    println!("  -e, --execute <command>         {}", crate::t!("在终端中运行一个程序"));
+    println!("  -q, --quake-mode                {}", crate::t!("设置终端以雷神模式启动"));
+    println!(
+        "  -m, --window-mode <state-mode>  {}",
+        crate::t!("设置终端开启的模式 (normal, maximum, fullscreen,")
+    );
     println!("                                  splitscreen)");
-    println!("  --keep-open                     设置终端显示命令或脚本执行后的结果");
-    println!("  -C, --run-script <script>       在终端中允许脚本字符串");
+    println!("  --keep-open                     {}", crate::t!("设置终端显示命令或脚本执行后的结果"));
+    println!("  -C, --run-script <script>       {}", crate::t!("在终端中允许脚本字符串"));
 }
 
 /// 原版 `QCommandLineParser::showVersion`：应用名 + 版本号。

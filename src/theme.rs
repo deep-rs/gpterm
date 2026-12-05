@@ -437,10 +437,10 @@ impl ThemeChoice {
     pub fn label(self) -> &'static str {
         match self {
             // 文案来自 DTK `TitleBarMenu` 上下文（dtkwidget_zh_CN.qm）。
-            ThemeChoice::Light => "浅色",
-            ThemeChoice::Dark => "深色",
-            ThemeChoice::Auto => "跟随系统",
-            ThemeChoice::Custom => "自定义主题",
+            ThemeChoice::Light => crate::t!("浅色"),
+            ThemeChoice::Dark => crate::t!("深色"),
+            ThemeChoice::Auto => crate::t!("跟随系统"),
+            ThemeChoice::Custom => crate::t!("自定义主题"),
             ThemeChoice::Builtin(index) => BUILTIN_THEME_LABELS
                 .get(index)
                 .copied()
