@@ -2,8 +2,8 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T18:10:42+08:00",
-  "stage": "execute",
+  "updated": "2026-12-05T18:16:32+08:00",
+  "stage": "done",
   "gates": {
     "proposal": "approved",
     "plan": "approved"
@@ -62,7 +62,7 @@
       "id": "M8",
       "title": "打包、回归与收尾",
       "acceptance": "6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。",
-      "status": "active"
+      "status": "done"
     }
   ],
   "tasks": [
@@ -1032,7 +1032,7 @@
       "id": "T33",
       "title": "收尾：清理警告、更新文档与最终交接",
       "milestone": "M8",
-      "status": "doing",
+      "status": "done",
       "depends": [
         "T32"
       ],
@@ -1051,10 +1051,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": "sess_e0b4e55f-4bad-4ea2-afb5-27f51645010b",
-      "claimed_at": "2026-12-05T18:10:42+08:00",
-      "result": null,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": 0,
+        "tail": "s::link_hotspot_detects_url_under_pointer ... ok\ntest terminal::context_menu_tests::link_hotspot_handles_www_and_email ... ok\n\ntest result: ok. 144 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n\ncheck.sh: 全部通过\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.30s\n     Running unittests src/main.rs (target/debug/deps/deepin_terminal-a14d0270b54b24a8)\n"
+      },
       "created": "2026-12-03T14:43:53+08:00",
       "updated": "2026-12-05T18:10:42+08:00"
     }

@@ -15,9 +15,16 @@ Deepin Terminal 的功能与交互，最终替代 Qt/DTK 版 `deepin-terminal`�
 
 ## 当前状态
 
-工程基线阶段（里程碑 M1）。窗口、标签页、分屏、搜索栏、设置/远程/自定义命令对话框、
-主题与快捷键已有雏形并在持续对齐；功能对照与差距见 [docs/parity.md](docs/parity.md)。
-原版用户配置的读写兼容（`config.conf`、`server-config.conf` 等）尚未对齐，见 M2。
+M1–M7 已完成，M8 打包/回归/收尾中（2026-12）：
+
+- 终端核心、标签/分屏、设置/主题/快捷键、远程管理/自定义命令、DBus 单实例、
+  雷神窗口、编码切换、sz/rz 上传下载、`dsg-terminal-exec://` 协议均已对齐 6.5.22；
+- 原版用户配置（`config.conf`、`server-config.conf`、`command-config.conf`、
+  `customTheme.colorscheme`、`wininfo-config.conf`）双向兼容，有 fixtures 往返测试；
+- 中英文 UI/CLI（`LANG`/`LANGUAGE` 中文或英文，默认中文）；
+- 6.6.0 deb 已构建并冒烟（`../deepin-terminal_6.6.0_amd64.deb`）。
+
+功能对照、证据与已知差异见 [docs/parity.md](docs/parity.md)。
 
 ## 依赖
 
@@ -46,7 +53,7 @@ dpkg-buildpackage -b -uc -us
 
 ## 命令行
 
-与 6.5.22 对齐的选项（完整验收见里程碑 M7）：
+与 6.5.22 对齐的选项（完整验收见 `docs/parity.md` 6.1）：
 
 ```text
 -w, --work-directory <path>   设置工作目录
@@ -58,11 +65,12 @@ dpkg-buildpackage -b -uc -us
 -h, --help / -v, --version
 ```
 
-当前 `src/cli.rs` 仅实现 `-e`、`-w`、`-t`、`-h`、`-v`，其余选项在 M7 补齐。
+`-e` 与原版一致隐含 keep-open；`--help-all` 输出与 `--help` 相同（原版 Qt 特有选项
+本移植无对应项）。非法 `-m`/缺值打印帮助并退出 0，未知选项写 stderr 退出 1。
 
 ## 用户数据兼容
 
-必须能读写原版路径下的用户数据且不破坏原版可读性：
+已能读写原版路径下的用户数据且不破坏原版可读性：
 
 | 文件 | 原版格式 |
 | --- | --- |
@@ -72,22 +80,32 @@ dpkg-buildpackage -b -uc -us
 | `~/.config/deepin/deepin-terminal/customTheme.colorscheme` | 原版配色方案文件 |
 | `wininfo-config.conf` | 窗口几何信息 |
 
+已知差异：远程密码只保存在内存（不写 `server-config.conf`，重启需重输），
+连接时经 PTY 注入；其余差异见 `docs/parity.md`「已知重点差异」。
+
 ## 目录结构
 
 ```text
 src/
-  main.rs       入口、窗口选项
-  app.rs        主窗口、标签页、分屏、菜单、对话框
-  terminal.rs   终端视图（alacritty_terminal + portable-pty）
-  config.rs     设置/窗口状态持久化
-  theme.rs      内置主题与配色方案
-  keys.rs       快捷键解析与匹配
-  cli.rs        命令行解析
-  icons.rs      图标资源
-assets/         配色方案、图标
-debian/         deb 打包
-docs/parity.md  与 6.5.22 的功能对照矩阵
-.relay/         会话接力计划与交接文档
+  main.rs           入口、窗口选项
+  app.rs            主窗口、标签页、分屏、菜单、对话框
+  terminal.rs       终端视图（alacritty_terminal + portable-pty）
+  config.rs         设置/窗口状态持久化
+  settings_ui.rs    设置对话框全部行/分组定义
+  plugins.rs        右侧插件面板（远程管理/自定义命令/编码）
+  theme.rs          内置主题与配色方案
+  shortcuts.rs      快捷键配置、校验与冲突检测
+  i18n.rs           中英对照表与 locale 探测
+  window.rs         窗口模式与几何持久化
+  titles.rs         标签标题占位符展开
+  single_instance.rs DBus 单实例/参数转发
+  quake.rs          雷神窗口
+  cli.rs            命令行解析
+  icons.rs          图标资源
+assets/             配色方案、图标、DConfig
+debian/             deb 打包
+docs/parity.md      与 6.5.22 的功能对照矩阵
+.relay/             会话接力计划与交接文档
 ```
 
 ## 许可

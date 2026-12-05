@@ -26,10 +26,10 @@
 - [x] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
 - [x] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
 - [x] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
-- [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
+- [x] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M8
-- 下一步精确动作：T32 已完成（270 条 zh→en 对照 + 全 UI 接线 + dtk-gpui 关于 tips 本地化，证据见 docs/parity.md「T32 中英 i18n 记录」与 HANDOFF-024）。下一步 **M8/T33 收尾**：清理 warning/构建产物、更新 README 与 PLAN、跑最终 `scripts/check.sh`、清理 `~/tmp/dt-*` 测试目录、写最终交接并归档 M8。
+- 当前里程碑：M8（done）
+- 下一步精确动作：无，项目完成。M8/T33 已收尾：清理临时目录与 debian 生成树、README/PLAN/parity 更新、最终 `scripts/check.sh` 通过、HANDOFF-025 已登记。交付物：`../deepin-terminal_6.6.0_amd64.deb`；功能证据见 `docs/parity.md`。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M7）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
@@ -41,7 +41,7 @@
 - [x] T30 构建 6.6.0 deb 并完成安装冒烟
 - [x] T31 全量 parity 回归与关键界面截图对照
 - [x] T32 中英 i18n 接入，去除硬编码文案
-- [ ] T33 收尾：清理警告、更新文档与最终交接
+- [x] T33 收尾：清理警告、更新文档与最终交接
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -69,6 +69,8 @@
 - 2026-12-05 M6/T24 完成（手工 Xvfb 边界验收，改动待提交）：自定义命令 1:1——`CustomCommandOptDlg` 459×262/296（非紧凑）、名称/命令/快捷键三行（285 输入框、边距 28/30、行距 10）、编辑态 54px 红色“删除命令”链接；校验顺序名称 trim 空→UTF-16 长度>32→命令 trim 空→新增/改名重名（“该名称已存在，请重新输入”+确定），命令保留原文；快捷键 `KeySequenceEdit` 录制（Backspace 清空、Esc 还原并关对话框、单键 F1–F12/Num*/内置/设置项/自定义命令冲突校验并还原，复用 T20）；添加预填终端选区；保存写 `command-config.conf`（无条件 Command/Shortcut 空值、QSettings/SettingIO 转义与 `\xHH` 反解、改名按旧名替换）；条目点击/Enter/Space 执行（补 `\n` 发当前终端、收起面板、焦点回终端），悬停铅笔/垃圾桶、Right→铅笔→Enter 编辑；删除链接确认“您确定要删除 X 吗？”+取消/确认，垃圾桶确认“删除自定义命令”+正文+取消/删除；搜索页结果可执行/编辑/删除；列表 >=2 时刷新清空搜索框；自定义快捷键在窗口捕获层按 QAction WindowShortcut 语义全局触发（模态/菜单期间禁用）。**坑 1**：对话框关闭后必须清 `func_focus`，否则紧接着 Enter 会重新打开编辑框（原版焦点回 ItemWidget 本体）。**坑 2**：`render_panel_item` 原先把悬停/点击限定在 Remote，命令面板接入时需按 plugin 分派点击/铅笔/垃圾桶而非复制一套。**坑 3**：xdotool 坐标是根窗口坐标，截图是窗口坐标；搜索框出现会下移列表，测铅笔前先确认当前布局。已知差异见 parity 第 7 条（窗口内叠层/自绘告警、添加后焦点回列表而非添加按钮、Num* 录制限制）。
 
 - 2026-12-05 M8/T32 完成：`src/i18n.rs` 生成 270 条 zh→en（源 6.5.22 zh_CN.ts + 手工 UI 文案），`tr`/`tr_args` 二分查找、缺失回退中文；locale 探测 LANGUAGE→LC_ALL→LC_MESSAGES→LANG，测试固定中文。菜单/设置/对话框/快捷键/CLI/关于/帮助全部接线；dtk-gpui `locales/zh-CN.yml` 关于 tips 改为 版本/主页/描述/致谢/协议，应用启动 `set_locale(en|zh-CN)` 与终端 UI 同语言。Xvfb :200 实测英文菜单/右键/设置/帮助/关于/关闭确认，中文关于 tips 正确；144 单测 + check.sh 通过。
+
+- 2026-12-05 M8/T33 完成（项目收尾）：删除 ~/tmp/dt-* 历史测试目录与 debian 生成树，保留 6.6.0 deb；README 更新到完成态（功能/兼容/i18n/CLI/目录）；PLAN 全部勾选、parity 无未完成行；最终 build/test（144 项）/check.sh 全过，clippy 组件本机未安装。全部任务 T1–T33 done，M1–M8 done，HANDOFF-025 为最终交接。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
