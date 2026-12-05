@@ -758,6 +758,109 @@ pub struct CommandEntry {
     pub shortcut: String,
 }
 
+/// 原版 `SettingIO::escapedString`：QSettings INI 值转义。
+///
+/// 命令文本可能包含引号、反斜杠、`=`/`;`/`,`/`#` 或换行（从选区预填），
+/// 原版写文件时会转义并视情况加引号，这里保持一致以互相可读。
+fn escape_ini_value(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut needs_quotes = false;
+    for ch in src.chars() {
+        if matches!(ch, ';' | ',' | '=' | '#') {
+            needs_quotes = true;
+        }
+        match ch {
+            '\0' => out.push_str("\\0"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            ch if (ch as u32) <= 0x1f => {
+                out.push_str("\\x");
+                out.push_str(&format!("{:x}", ch as u32));
+            }
+            ch => out.push(ch),
+        }
+    }
+    if out.starts_with(' ') || out.ends_with(' ') {
+        needs_quotes = true;
+    }
+    if needs_quotes {
+        format!("\"{out}\"")
+    } else {
+        out
+    }
+}
+
+/// 原版 `SettingIO::unescapedString` 的常用转义（`\xHH` 与八进制）。
+fn unescape_ini_value(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(esc) = chars.next() else {
+            break;
+        };
+        match esc {
+            'a' => out.push('\u{7}'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'v' => out.push('\u{b}'),
+            '"' => out.push('"'),
+            's' => out.push(' '),
+            '?' => out.push('?'),
+            '\'' => out.push('\''),
+            '\\' => out.push('\\'),
+            'x' | 'X' => {
+                let mut value = 0u32;
+                let mut digits = 0;
+                while digits < 2 {
+                    let Some(&next) = chars.peek() else {
+                        break;
+                    };
+                    let Some(digit) = next.to_digit(16) else {
+                        break;
+                    };
+                    chars.next();
+                    value = value * 16 + digit;
+                    digits += 1;
+                }
+                if let Some(ch) = char::from_u32(value) {
+                    out.push(ch);
+                }
+            }
+            '0'..='7' => {
+                let mut value = esc.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    let Some(&next) = chars.peek() else {
+                        break;
+                    };
+                    let Some(digit) = next.to_digit(8) else {
+                        break;
+                    };
+                    chars.next();
+                    value = value * 8 + digit;
+                }
+                if let Some(ch) = char::from_u32(value) {
+                    out.push(ch);
+                }
+            }
+            // 原版对未知转义是跳过反斜杠、保留字符。
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandConfig {
     pub commands: Vec<CommandEntry>,
@@ -785,10 +888,10 @@ impl CommandConfig {
             for (key, value) in entries {
                 match key.as_str() {
                     "Command" => {
-                        entry.command = value;
+                        entry.command = unescape_ini_value(&value);
                         has_command = true;
                     }
-                    "Shortcut" => entry.shortcut = value,
+                    "Shortcut" => entry.shortcut = unescape_ini_value(&value),
                     _ => {}
                 }
             }
@@ -800,24 +903,58 @@ impl CommandConfig {
         Self { commands }
     }
 
-    /// 增删改服务器时由 T23 调用；当前管理面板只读，先保留写回实现。
-    #[allow(dead_code)]
+    /// 保存到原版 `command-config.conf`（命令名分组 + Command/Shortcut 键）。
     pub fn save(&self) {
         Self::save_to(self, &Self::path());
     }
 
-    /// 同上（T23 增删改服务器）。
-    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) {
         let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for command in &self.commands {
-            let mut entries = vec![("Command".to_string(), command.command.clone())];
-            if !command.shortcut.is_empty() {
-                entries.push(("Shortcut".to_string(), command.shortcut.clone()));
-            }
+            // 原版 `saveCustomCommandToConfig` 无条件写 Command/Shortcut
+            // 两个键（未绑定时 Shortcut 为空值），这里保持一致。
+            let entries = vec![
+                (
+                    "Command".to_string(),
+                    escape_ini_value(&command.command),
+                ),
+                (
+                    "Shortcut".to_string(),
+                    escape_ini_value(&command.shortcut),
+                ),
+            ];
             sections.insert(command.name.clone(), entries);
         }
         write_ini_sections(path, &sections);
+    }
+
+    /// 按命令名查找（原版 `ShortcutManager::findActionByKey`）。
+    pub fn find(&self, name: &str) -> Option<&CommandEntry> {
+        self.commands.iter().find(|command| command.name == name)
+    }
+
+    fn find_index(&self, name: &str) -> Option<usize> {
+        self.commands.iter().position(|command| command.name == name)
+    }
+
+    /// 原版 `addCustomCommand`：追加命令。
+    pub fn add(&mut self, entry: CommandEntry) {
+        self.commands.push(entry);
+    }
+
+    /// 原版 `modifyServerConfig` 式的 del + add：按旧名替换。
+    pub fn update(&mut self, old_name: &str, entry: CommandEntry) {
+        match self.find_index(old_name) {
+            Some(index) => self.commands[index] = entry,
+            None => self.add(entry),
+        }
+    }
+
+    /// 原版 `delCustomCommand`：按命令名移除。
+    pub fn remove(&mut self, name: &str) {
+        if let Some(index) = self.find_index(name) {
+            self.commands.remove(index);
+        }
     }
 }
 
@@ -1455,6 +1592,77 @@ mod server_config_tests {
         reloaded.commands.sort_by(|a, b| a.name.cmp(&b.name));
         expected.commands.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(reloaded, expected, "往返后命令与快捷键必须一致");
+    }
+
+    #[test]
+    fn command_config_crud_roundtrip() {
+        let mut config = CommandConfig::default();
+        config.add(CommandEntry {
+            name: "ls".to_string(),
+            command: "ls -al".to_string(),
+            shortcut: "Ctrl+Shift+L".to_string(),
+        });
+        config.add(CommandEntry {
+            name: "top".to_string(),
+            command: "top".to_string(),
+            shortcut: String::new(),
+        });
+        assert_eq!(config.find("ls").expect("ls").command, "ls -al");
+
+        // 改名 + 改命令 + 清空快捷键。
+        config.update(
+            "ls",
+            CommandEntry {
+                name: "list".to_string(),
+                command: "ls -alh".to_string(),
+                shortcut: String::new(),
+            },
+        );
+        assert!(config.find("ls").is_none());
+        assert_eq!(config.find("list").expect("list").command, "ls -alh");
+
+        config.remove("top");
+        assert!(config.find("top").is_none());
+        assert_eq!(config.commands.len(), 1);
+
+        let path = scratch("command-crud.conf");
+        config.save_to(&path);
+        let reloaded = CommandConfig::load_from(&path);
+        assert_eq!(reloaded, config, "CRUD 后写回/读回必须一致");
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(text.contains("Shortcut = "), "未绑定也写空 Shortcut 键");
+        assert!(!text.contains("Shortcut = Ctrl"), "清空后不再保留旧快捷键");
+    }
+
+    #[test]
+    fn command_config_roundtrips_qsettings_escaping() {
+        // 原版 QSettings/SettingIO 会转义引号、反斜杠、换行与特殊字符。
+        let mut config = CommandConfig::default();
+        config.add(CommandEntry {
+            name: "带引号的命令".to_string(),
+            command: "printf \"a\\nb\" && echo x=y; echo done\nnext".to_string(),
+            shortcut: "Ctrl+Alt+F".to_string(),
+        });
+        let path = scratch("command-escape.conf");
+        config.save_to(&path);
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(
+            text.contains("Command = \"printf \\\"a\\\\nb\\\" && echo x=y; echo done\\nnext\""),
+            "特殊字符按原版规则加引号并转义：{text}"
+        );
+        assert_eq!(CommandConfig::load_from(&path), config);
+
+        // 手工按原版风格写出的文件也要能读。
+        let manual = scratch("command-manual.conf");
+        fs::write(
+            &manual,
+            "[say]\nCommand=\"echo \\\"hi\\\"\\\\path\"\nShortcut=Ctrl+Alt+S\n",
+        )
+        .expect("写入手工配置");
+        let reloaded = CommandConfig::load_from(&manual);
+        assert_eq!(reloaded.commands.len(), 1);
+        assert_eq!(reloaded.commands[0].command, "echo \"hi\"\\path");
+        assert_eq!(reloaded.commands[0].shortcut, "Ctrl+Alt+S");
     }
 }
 

@@ -45,6 +45,8 @@ pub const FIND_CASE_SENSITIVE: bool = true;
 
 /// `ServerConfigOptDlg` 服务器名长度上限（`MAX_NAME_LEN`）。
 pub const MAX_SERVER_NAME_LEN: usize = 32;
+/// 自定义命令名长度上限（原版共用 `MAX_NAME_LEN`）。
+pub const MAX_COMMAND_NAME_LEN: usize = 32;
 /// `GroupConfigOptDlg` 分组名长度上限。
 pub const MAX_GROUP_NAME_LEN: usize = 30;
 /// 服务器对话框宽度（原版 `resize(459, ...)`）。
@@ -59,6 +61,12 @@ pub const SERVER_DIALOG_HEIGHT_ADVANCED_EDIT: f64 = 670.0;
 pub const GROUP_DIALOG_WIDTH: f64 = 380.0;
 /// 分组对话框服务器列表最大高度（原版 `setMaximumHeight(240)`）。
 pub const GROUP_DIALOG_LIST_HEIGHT: f64 = 240.0;
+/// 自定义命令对话框宽度（原版 `m_iFixedWidth = 459`）。
+pub const COMMAND_DIALOG_WIDTH: f64 = 459.0;
+/// 添加命令对话框高度（原版 `m_iFixedHeightAddSize = 262`，非紧凑）。
+pub const COMMAND_DIALOG_HEIGHT_ADD: f64 = 262.0;
+/// 编辑命令对话框高度（多出 34px 的“删除命令”链接，原版 296）。
+pub const COMMAND_DIALOG_HEIGHT_EDIT: f64 = 296.0;
 
 /// `ServerConfigOptDlg::getTextCodec` 的固定编码列表（`Utils::encodeList`，
 /// 按国家/语言排列；保留全部，Qt 下按可用 codec 过滤的步骤不影响取值）。
@@ -167,6 +175,12 @@ pub enum ServerField {
     User,
 }
 
+/// 原版用 `QString::length()` 比较长度上限，它按 UTF-16 码元计数；
+/// 这里保持一致（非 BMP 字符按 2 计）。
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// 校验服务器表单。`editing` 为编辑前的服务器名（新增为 `None`）；
 /// 改名或新增时才查重（原版只在名字变化时比较）。
 pub fn validate_server(
@@ -179,7 +193,7 @@ pub fn validate_server(
 ) -> Option<ServerFormError> {
     // 原版空值判断用 trimmed，长度判断却用未 trim 的 `text()`（BUG31286
     // 修复时的写法），这里保持一致：前后空格也算进 32 字符上限。
-    let raw_len = name.chars().count();
+    let raw_len = utf16_len(name);
     let name = name.trim();
     if name.is_empty() {
         return Some(ServerFormError::EmptyName);
@@ -209,7 +223,7 @@ pub fn validate_group_name(name: &str) -> Option<&'static str> {
     if name.is_empty() {
         return Some("请输入分组名称");
     }
-    if name.chars().count() > MAX_GROUP_NAME_LEN {
+    if utf16_len(name) > MAX_GROUP_NAME_LEN {
         return Some("名称不能超过30个字符");
     }
     None
@@ -246,14 +260,81 @@ pub fn group_dialog_servers(cfg: &ServerConfig, group: &str) -> Vec<(String, Str
 }
 
 /// 列表条目删除确认文案（原版 `ListView::deleteItem`）。
-pub fn delete_dialog_text(kind: ItemKind, name: &str) -> (&'static str, String) {
+pub fn delete_dialog_text(plugin: PluginKind, kind: ItemKind, name: &str) -> (&'static str, String) {
     match kind {
         ItemKind::Group => (
             "取消服务器组",
             "取消分组的服务器将返回到服务器列表！".to_string(),
         ),
-        _ => ("删除服务器", format!("您确定要删除 {name} 吗？")),
+        _ => (
+            match plugin {
+                PluginKind::Remote => "删除服务器",
+                PluginKind::Commands => "删除自定义命令",
+            },
+            format!("您确定要删除 {name} 吗？"),
+        ),
     }
+}
+
+/// 自定义命令对话框字段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandField {
+    Name,
+    Command,
+}
+
+/// 自定义命令表单校验结果（原版 `CustomCommandOptDlg::slotAddSaveButtonClicked`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandFormError {
+    EmptyName,
+    LongName,
+    EmptyCommand,
+    DuplicateName,
+}
+
+impl CommandFormError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            CommandFormError::EmptyName => "请输入名称",
+            CommandFormError::LongName => "名称长度不得超过32个字符",
+            CommandFormError::EmptyCommand => "请输入命令",
+            CommandFormError::DuplicateName => "该名称已存在，请重新输入",
+        }
+    }
+
+    pub fn field(&self) -> CommandField {
+        match self {
+            CommandFormError::EmptyName
+            | CommandFormError::LongName
+            | CommandFormError::DuplicateName => CommandField::Name,
+            CommandFormError::EmptyCommand => CommandField::Command,
+        }
+    }
+}
+
+/// 校验自定义命令。`editing` 为编辑前的名称（新增为 `None`）；
+/// 原版只在新增或改名时才检查重名。
+pub fn validate_command(
+    cfg: &CommandConfig,
+    editing: Option<&str>,
+    name: &str,
+    command: &str,
+) -> Option<CommandFormError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Some(CommandFormError::EmptyName);
+    }
+    if utf16_len(name) > MAX_COMMAND_NAME_LEN {
+        return Some(CommandFormError::LongName);
+    }
+    if command.trim().is_empty() {
+        return Some(CommandFormError::EmptyCommand);
+    }
+    let renamed = editing.is_none_or(|old| old.trim() != name);
+    if renamed && cfg.find(name).is_some() {
+        return Some(CommandFormError::DuplicateName);
+    }
+    None
 }
 
 /// 右侧插件类型（原版 `PLUGIN_TYPE_REMOTEMANAGEMENT` / `PLUGIN_TYPE_CUSTOMCOMMAND`）。
@@ -710,12 +791,74 @@ mod tests {
     #[test]
     fn delete_dialog_texts_match_original() {
         assert_eq!(
-            delete_dialog_text(ItemKind::Item, "生产机"),
+            delete_dialog_text(PluginKind::Remote, ItemKind::Item, "生产机"),
             ("删除服务器", "您确定要删除 生产机 吗？".to_string())
         );
         assert_eq!(
-            delete_dialog_text(ItemKind::Group, "生产环境"),
+            delete_dialog_text(PluginKind::Remote, ItemKind::Group, "生产环境"),
             ("取消服务器组", "取消分组的服务器将返回到服务器列表！".to_string())
         );
+        assert_eq!(
+            delete_dialog_text(PluginKind::Commands, ItemKind::Item, "查磁盘"),
+            ("删除自定义命令", "您确定要删除 查磁盘 吗？".to_string())
+        );
+    }
+
+    #[test]
+    fn command_validation_matches_original_order_and_limits() {
+        let mut cfg = CommandConfig::default();
+        cfg.add(crate::config::CommandEntry {
+            name: "查磁盘".to_string(),
+            command: "df -h".to_string(),
+            shortcut: "Ctrl+Shift+D".to_string(),
+        });
+        assert_eq!(
+            validate_command(&cfg, None, "  ", "df -h"),
+            Some(CommandFormError::EmptyName)
+        );
+        // 名称先 trim 再算长度（与服务器名的未 trim 规则不同）。
+        assert_eq!(
+            validate_command(&cfg, None, &format!(" {} ", "x".repeat(32)), "df -h"),
+            None
+        );
+        assert_eq!(
+            validate_command(&cfg, None, &"x".repeat(33), "df -h"),
+            Some(CommandFormError::LongName)
+        );
+        // QString::length 按 UTF-16 码元计数：16 个非 BMP 字符 = 32 单元，
+        // 17 个 = 34 单元（超限）。
+        assert_eq!(
+            validate_command(&cfg, None, &"😀".repeat(16), "df -h"),
+            None
+        );
+        assert_eq!(
+            validate_command(&cfg, None, &"😀".repeat(17), "df -h"),
+            Some(CommandFormError::LongName)
+        );
+        assert_eq!(
+            validate_command(&cfg, None, "新命令", "  "),
+            Some(CommandFormError::EmptyCommand)
+        );
+        assert_eq!(
+            validate_command(&cfg, None, "查磁盘", "ls"),
+            Some(CommandFormError::DuplicateName)
+        );
+        // 编辑自身名称不算重名；改名撞已有名称才算。
+        assert_eq!(validate_command(&cfg, Some("查磁盘"), "查磁盘", "ls"), None);
+        assert_eq!(
+            validate_command(&cfg, Some("查磁盘"), "查磁盘2", "ls"),
+            None
+        );
+        cfg.add(crate::config::CommandEntry {
+            name: "查磁盘2".to_string(),
+            command: "du -sh .".to_string(),
+            shortcut: String::new(),
+        });
+        assert_eq!(
+            validate_command(&cfg, Some("查磁盘"), "查磁盘2", "ls"),
+            Some(CommandFormError::DuplicateName)
+        );
+        assert_eq!(CommandFormError::EmptyCommand.field(), CommandField::Command);
+        assert_eq!(CommandFormError::DuplicateName.field(), CommandField::Name);
     }
 }

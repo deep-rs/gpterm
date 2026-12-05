@@ -2,7 +2,7 @@
   "version": 1,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-05T12:09:21+08:00",
+  "updated": "2026-12-05T14:26:48+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
@@ -254,25 +254,25 @@
       "n": 31,
       "session_id": "sess_aaa25e15-45ad-4003-b082-bb6aa5bef2fd",
       "started": "2026-12-04T11:21:30+08:00",
-      "ended": null,
+      "ended": "2026-12-05T14:26:16+08:00",
       "handoff": null,
-      "status": "active"
+      "status": "skipped"
     },
     {
       "n": 32,
       "session_id": "sess_56f03f69-7614-4a62-b24e-44fb4811d81b",
       "started": "2026-12-04T11:56:51+08:00",
-      "ended": null,
+      "ended": "2026-12-05T14:26:16+08:00",
       "handoff": null,
-      "status": "active"
+      "status": "skipped"
     },
     {
       "n": 33,
       "session_id": "sess_aabff0cc-010d-4e9d-85d9-ad2785fbfd6c",
       "started": "2026-12-04T11:57:43+08:00",
-      "ended": null,
+      "ended": "2026-12-05T14:26:16+08:00",
       "handoff": null,
-      "status": "active"
+      "status": "skipped"
     },
     {
       "n": 34,
@@ -294,9 +294,9 @@
       "n": 36,
       "session_id": "sess_e0b4e55f-4bad-4ea2-afb5-27f51645010b",
       "started": "2026-12-05T10:24:38+08:00",
-      "ended": null,
-      "handoff": null,
-      "status": "active"
+      "ended": "2026-12-05T14:26:14+08:00",
+      "handoff": ".relay/journal/HANDOFF-018.md",
+      "status": "done"
     },
     {
       "n": 37,
@@ -313,16 +313,24 @@
       "ended": null,
       "handoff": null,
       "status": "active"
+    },
+    {
+      "n": 39,
+      "session_id": "sess_af60eed2-13b8-4a3f-bd2d-2dfdb85fc0b2",
+      "started": "2026-12-05T14:26:16+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
     }
   ],
   "inject": {
-    "hash": "93b51e98b5c7",
-    "rounds": 1,
-    "at": "2026-12-05T10:46:52+08:00"
+    "hash": "2ddd87b4abaf",
+    "rounds": 0,
+    "at": "2026-12-05T14:26:17+08:00"
   },
   "last_wakeup": {
-    "at": "2026-12-05T09:15:11+08:00",
-    "via": "session-start",
-    "session_id": "sess_7f03668b-79b0-4a4b-80c2-3e743edc9cf6"
+    "at": "2026-12-05T14:26:14+08:00",
+    "via": "handoff-chain",
+    "pid": 1134430
   }
 }

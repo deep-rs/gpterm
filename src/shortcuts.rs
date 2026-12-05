@@ -199,12 +199,13 @@ impl ShortcutProblem {
 /// 校验快捷键能否用于设置项 `name`。
 ///
 /// `settings_shortcuts` 是所有 `shortcuts.*` 的（键, 值）对（含自身，按名字
-/// 跳过）；`custom_shortcuts` 是 `command-config.conf` 里的自定义命令快捷键。
+/// 跳过）；`custom_shortcuts` 是 `command-config.conf` 里的（命令名, 快捷键）
+/// 对（原版 `isShortcutConflictInCustom` 按名字跳过正在编辑的命令）。
 pub fn check_shortcut<'a, I>(
     name: &str,
     key: &str,
     settings_shortcuts: I,
-    custom_shortcuts: &[String],
+    custom_shortcuts: &[(&str, &str)],
 ) -> Result<(), ShortcutProblem>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
@@ -232,8 +233,11 @@ where
             return Err(ShortcutProblem::SettingsConflict);
         }
     }
-    for shortcut in custom_shortcuts {
-        if parse_chord(shortcut).as_ref() == Some(&chord) {
+    for (other_name, other_value) in custom_shortcuts {
+        if *other_name == name {
+            continue;
+        }
+        if parse_chord(other_value).as_ref() == Some(&chord) {
             return Err(ShortcutProblem::CustomConflict);
         }
     }
@@ -274,9 +278,12 @@ mod tests {
         check_shortcut("terminal/copy", key, Vec::new(), &[])
     }
 
-    fn check_against(key: &str, settings: &[(&str, &str)], custom: &[&str]) -> Result<(), ShortcutProblem> {
-        let custom: Vec<String> = custom.iter().map(|s| s.to_string()).collect();
-        check_shortcut("terminal/copy", key, settings.iter().copied(), &custom)
+    fn check_against(
+        key: &str,
+        settings: &[(&str, &str)],
+        custom: &[(&str, &str)],
+    ) -> Result<(), ShortcutProblem> {
+        check_shortcut("terminal/copy", key, settings.iter().copied(), custom)
     }
 
     #[test]
@@ -374,12 +381,17 @@ mod tests {
     #[test]
     fn shortcut_manager_detects_custom_command_conflict() {
         assert_eq!(
-            check_against("Ctrl+Alt+F", &[], &["Ctrl+Alt+F"]),
+            check_against("Ctrl+Alt+F", &[], &[("cmd", "Ctrl+Alt+F")]),
             Err(ShortcutProblem::CustomConflict)
         );
         // 自定义命令未绑定快捷键不参与冲突。
         assert_eq!(
-            check_against("Ctrl+Alt+F", &[], &["", SHORTCUT_NULL]),
+            check_against("Ctrl+Alt+F", &[], &[("a", ""), ("b", SHORTCUT_NULL)]),
+            Ok(())
+        );
+        // 正在编辑的命令自身不算冲突（原版 Name != currAction->text()）。
+        assert_eq!(
+            check_shortcut("cmd", "Ctrl+Alt+F", Vec::new(), &[("cmd", "Ctrl+Alt+F")]),
             Ok(())
         );
     }

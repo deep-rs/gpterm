@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T13:05:15+08:00",
+  "updated": "2026-12-05T14:27:35+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -50,7 +50,7 @@
       "id": "M6",
       "title": "远程管理与自定义命令对齐",
       "acceptance": "右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M7",
@@ -767,7 +767,7 @@
       "id": "T24",
       "title": "自定义命令 1:1：分组/搜索/增删改/执行目标",
       "milestone": "M6",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T22"
       ],
@@ -821,7 +821,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:46+08:00",
-      "updated": "2026-12-03T14:43:46+08:00"
+      "updated": "2026-12-05T14:26:14+08:00"
     },
     {
       "id": "T26",

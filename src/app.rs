@@ -69,8 +69,23 @@ enum DialogKind {
     ServerConfig(ServerDialog),
     /// 添加/编辑分组（原版 `GroupConfigOptDlg`）。
     GroupConfig(GroupDialog),
-    /// 删除服务器/取消服务器组确认（原版 `ListView::deleteItem` 的 DDialog）。
+    /// 添加/编辑自定义命令（原版 `CustomCommandOptDlg`）。
+    CommandConfig(CommandDialog),
+    /// 删除服务器/取消服务器组/自定义命令确认（原版 `ListView::deleteItem`）。
     DeleteItem(DeleteItem),
+}
+
+/// `CustomCommandOptDlg` 的编辑态；输入实体在 [`CommandDialogInputs`]。
+#[derive(Clone)]
+struct CommandDialog {
+    /// 编辑模式下的旧命令名；`None` = 添加。
+    editing: Option<String>,
+    /// 字段校验提示。
+    error: Option<plugins::CommandFormError>,
+    /// 最近一次校验通过的快捷键（冲突时还原到它）。
+    shortcut: String,
+    /// 重名警告（原版 `Utils::showSameNameDialog`）。
+    duplicate_alert: bool,
 }
 
 /// `ServerConfigOptDlg` 的编辑态；字段实体在 [`ServerDialogInputs`]。
@@ -97,11 +112,15 @@ struct GroupDialog {
     error: Option<&'static str>,
 }
 
-/// 删除确认目标（服务器或分组）。
+/// 删除确认目标（服务器、分组或自定义命令）。
 #[derive(Clone)]
 struct DeleteItem {
+    plugin: PluginKind,
     kind: ItemKind,
     name: String,
+    /// 来自编辑对话框的“删除命令”链接：原版另起一个只有标题
+    /// “您确定要删除 X 吗？”、按钮为 取消/确认 的 DDialog。
+    from_edit: bool,
 }
 
 /// 服务器对话框的全部输入实体（构造一次，反复打开时只改值）。
@@ -119,6 +138,13 @@ struct ServerDialogInputs {
     encoding: Entity<ComboBoxState>,
     backspace: Entity<ComboBoxState>,
     delete: Entity<ComboBoxState>,
+}
+
+/// 自定义命令对话框的输入实体（原版 DLineEdit ×2 + DKeySequenceEdit）。
+struct CommandDialogInputs {
+    name: Entity<InputState>,
+    command: Entity<InputState>,
+    shortcut: Entity<KeySequenceEditState>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -631,6 +657,10 @@ pub struct MainWindow {
     server_inputs: ServerDialogInputs,
     /// 分组添加/编辑对话框的名称输入（原版 GroupConfigOptDlg）。
     group_name_input: Entity<InputState>,
+    /// 自定义命令添加/编辑对话框的输入实体（原版 CustomCommandOptDlg）。
+    command_inputs: CommandDialogInputs,
+    /// 自定义命令快捷键录制事件订阅（组件 update 内同步派发，defer 处理）。
+    _command_shortcut_subscription: gpui_kit::Subscription,
     /// 面板列表的键盘焦点（Up/Down/Home/End/Enter/Right）。
     panel_list_focus: FocusHandle,
     inputs: Inputs,
@@ -930,6 +960,34 @@ impl MainWindow {
         };
         let group_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("组名称（必填）"));
+        // 原版 CustomCommandOptDlg：名称/命令两个 DLineEdit + DKeySequenceEdit。
+        let command_inputs = CommandDialogInputs {
+            name: make_input("", "必填", window, cx),
+            command: make_input("", "必填", window, cx),
+            shortcut: cx.new(|cx| {
+                KeySequenceEditState::new(window, cx)
+                    .with_hint("输入新快捷键")
+                    .with_alignment_left()
+            }),
+        };
+        // 快捷键录制事件在组件自身 update 里同步派发：defer 到下一帧再
+        // 校验/还原，避免读写同一实体触发 double-lease（T20 设置页同策略）。
+        let command_shortcut_subscription = {
+            let emitter = command_inputs.shortcut.clone();
+            let weak = cx.weak_entity();
+            cx.subscribe(
+                &command_inputs.shortcut,
+                move |_this, _state, _event: &KeySequenceEvent, cx| {
+                    let emitter = emitter.clone();
+                    let weak = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.apply_command_shortcut(&emitter, cx);
+                        });
+                    });
+                },
+            )
+        };
         let panel_list_focus = cx.focus_handle();
         let search = search_input.clone();
         // 注意：订阅回调的第一个参数就是 MainWindow 的可变借用。
@@ -1008,6 +1066,8 @@ impl MainWindow {
             rename_remote,
             server_inputs,
             group_name_input,
+            command_inputs,
+            _command_shortcut_subscription: command_shortcut_subscription,
             panel_list_focus,
             inputs,
             servers: ServerConfig::load(),
@@ -1902,12 +1962,12 @@ impl MainWindow {
             self.apply_settings_live(cx);
             return;
         }
-        let custom_shortcuts: Vec<String> = self
+        let custom_shortcuts: Vec<(&str, &str)> = self
             .commands
             .commands
             .iter()
-            .map(|command| command.shortcut.clone())
-            .filter(|shortcut| !shortcut.is_empty())
+            .filter(|command| !command.shortcut.is_empty())
+            .map(|command| (command.name.as_str(), command.shortcut.as_str()))
             .collect();
         let check = shortcuts::check_shortcut(
             name,
@@ -2366,6 +2426,26 @@ impl MainWindow {
         )
     }
 
+    /// 匹配自定义命令的快捷键（原版每条命令注册一个 QAction；
+    /// `shortcut_null`/空值表示未绑定）。
+    fn custom_command_for(&self, keystroke: &gpui_kit::Keystroke) -> Option<String> {
+        self.commands
+            .commands
+            .iter()
+            .find(|command| {
+                !shortcuts::is_disabled(&command.shortcut)
+                    && keys::matches_shortcut(
+                        &command.shortcut,
+                        &keystroke.key.to_lowercase(),
+                        keystroke.modifiers.control,
+                        keystroke.modifiers.shift,
+                        keystroke.modifiers.alt,
+                        keystroke.modifiers.platform,
+                    )
+            })
+            .map(|command| command.name.clone())
+    }
+
     /// 原版 `refreshSearchState`：列表数量 >= 2 时显示搜索框。
     /// 远程管理页总会加“分组/服务器”两个标签，因此搜索框恒显示。
     /// `CommonPanel::refreshSearchState`：列表计数 >= 2 才显示搜索框。
@@ -2796,8 +2876,20 @@ impl MainWindow {
                     (PluginKind::Remote, _, _) => {
                         self.connect_server(&item.title, window, cx);
                     }
-                    // T24 接入自定义命令执行。
-                    (PluginKind::Commands, _, _) => {}
+                    // 自定义命令没有分组：Right 只把焦点移到铅笔按钮，
+                    // Enter/Space 在铅笔上打开编辑对话框，否则执行命令
+                    // （原版 ItemWidget::rightKeyPress + onItemClicked）。
+                    (PluginKind::Commands, "right", _) => {
+                        if let Some(panel) = self.plugin_panel.as_mut() {
+                            panel.func_focus = Some(selected.min(last));
+                        }
+                    }
+                    (PluginKind::Commands, _, _) if func_focused => {
+                        self.open_command_dialog(Some(item.title.clone()), window, cx);
+                    }
+                    (PluginKind::Commands, _, _) => {
+                        self.execute_command(&item.title, window, cx);
+                    }
                 }
             }
             _ => return,
@@ -3034,12 +3126,207 @@ impl MainWindow {
     }
 
     /// 请求删除（原版 `ListView::deleteItem` 的确认弹窗）。
-    fn request_delete(&mut self, kind: ItemKind, name: &str, cx: &mut Context<Self>) {
+    fn request_delete(&mut self, plugin: PluginKind, kind: ItemKind, name: &str, cx: &mut Context<Self>) {
         self.dialog = Some(DialogKind::DeleteItem(DeleteItem {
+            plugin,
             kind,
             name: name.to_string(),
+            from_edit: false,
         }));
         cx.notify();
+    }
+
+    /// 打开自定义命令添加/编辑对话框（原版 `CustomCommandOptDlg`）。
+    fn open_command_dialog(
+        &mut self,
+        editing: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = editing
+            .as_ref()
+            .and_then(|name| self.commands.find(name).cloned());
+        let (name, command, shortcut) = match &entry {
+            Some(entry) => (
+                entry.name.clone(),
+                entry.command.clone(),
+                entry.shortcut.clone(),
+            ),
+            None => {
+                // 原版“添加”用当前终端选区预填命令框（`selectedText().trimmed()`）。
+                let selected = self
+                    .active_terminal()
+                    .map(|terminal| terminal.read(cx).selected_text())
+                    .unwrap_or_default();
+                (String::new(), selected.trim().to_string(), String::new())
+            }
+        };
+        self.command_inputs
+            .name
+            .update(cx, |state, cx| state.set_value(&name, window, cx));
+        self.command_inputs
+            .command
+            .update(cx, |state, cx| state.set_value(&command, window, cx));
+        Self::restore_command_shortcut(&self.command_inputs.shortcut, &shortcut, cx);
+        self.dialog = Some(DialogKind::CommandConfig(CommandDialog {
+            editing,
+            error: None,
+            shortcut,
+            duplicate_alert: false,
+        }));
+        let name_input = self.command_inputs.name.clone();
+        self.focus_input_deferred(name_input, cx);
+        cx.notify();
+    }
+
+    /// 保存自定义命令（原版 `slotAddSaveButtonClicked`）。
+    fn save_command_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogKind::CommandConfig(dialog)) = self.dialog.clone() else {
+            return;
+        };
+        let name = self
+            .command_inputs
+            .name
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        // 原版只对空值做 trim 判断，写回时命令保留用户输入的原文。
+        let command = self.command_inputs.command.read(cx).value().to_string();
+        if let Some(error) =
+            plugins::validate_command(&self.commands, dialog.editing.as_deref(), &name, &command)
+        {
+            if let Some(DialogKind::CommandConfig(dialog)) = self.dialog.as_mut() {
+                if error == plugins::CommandFormError::DuplicateName {
+                    dialog.duplicate_alert = true;
+                } else {
+                    dialog.error = Some(error);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let entry = crate::config::CommandEntry {
+            name,
+            command,
+            shortcut: dialog.shortcut.clone(),
+        };
+        if let Some(old_name) = dialog.editing.as_deref() {
+            self.commands.update(old_name, entry);
+        } else {
+            self.commands.add(entry);
+        }
+        self.commands.save();
+        // 原版 `refreshCmdSearchState`：列表 >=2 时每次刷新都清空搜索框。
+        if self.commands.commands.len() >= 2 {
+            self.panel_search
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.dialog = None;
+        self.focus_panel_list_deferred(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 自定义命令快捷键录制结束（原版 `slotShortCutLineEditingFinished`）。
+    fn apply_command_shortcut(
+        &mut self,
+        state: &Entity<KeySequenceEditState>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(DialogKind::CommandConfig(dialog)) = self.dialog.clone() else {
+            return;
+        };
+        let sequence = state
+            .read(cx)
+            .key_sequence()
+            .unwrap_or_default()
+            .to_string();
+        if sequence == "Esc" {
+            // 原版 BUG27554：快捷键框里按 Esc 还原后直接关闭对话框。
+            Self::restore_command_shortcut(state, &dialog.shortcut, cx);
+            self.dialog = None;
+            self.focus_panel_list_deferred(cx);
+            cx.notify();
+            return;
+        }
+        if sequence == "Backspace" || sequence.is_empty() {
+            state.update(cx, |state, cx| {
+                state.clear();
+                cx.notify();
+            });
+            if let Some(DialogKind::CommandConfig(dialog)) = self.dialog.as_mut() {
+                dialog.shortcut.clear();
+            }
+            cx.notify();
+            return;
+        }
+        let editing_name = dialog.editing.clone().unwrap_or_default();
+        let custom_shortcuts: Vec<(&str, &str)> = self
+            .commands
+            .commands
+            .iter()
+            .filter(|command| !command.shortcut.is_empty())
+            .map(|command| (command.name.as_str(), command.shortcut.as_str()))
+            .collect();
+        let check = shortcuts::check_shortcut(
+            &editing_name,
+            &sequence,
+            self.settings
+                .shortcuts
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+            &custom_shortcuts,
+        );
+        match check {
+            Ok(()) => {
+                if let Some(DialogKind::CommandConfig(dialog)) = self.dialog.as_mut() {
+                    dialog.shortcut = sequence;
+                }
+                cx.notify();
+            }
+            Err(problem) => {
+                Self::restore_command_shortcut(state, &dialog.shortcut, cx);
+                let (before, key, after) =
+                    shortcuts::conflict_message_parts(problem, &sequence);
+                self.shortcut_conflict = Some(ShortcutConflict { before, key, after });
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把命令对话框快捷键控件还原成已校验的值；空值回到提示态。
+    fn restore_command_shortcut(
+        state: &Entity<KeySequenceEditState>,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let value = value.to_string();
+        state.update(cx, |state, cx| {
+            if value.is_empty() {
+                state.clear();
+            } else {
+                let _ = state.set_sequence(&value);
+            }
+            cx.notify();
+        });
+    }
+
+    /// 执行自定义命令（原版 `CustomCommandPanel::doCustomCommand`）：
+    /// 命令末尾补 `\n` 发到当前终端，收起面板并聚焦终端。
+    fn execute_command(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.commands.find(name).cloned() else {
+            return;
+        };
+        let mut text = command.command;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if let Some(terminal) = self.active_terminal() {
+            terminal.update(cx, |terminal, _| terminal.send_text(&text));
+        }
+        self.hide_plugin(true, window, cx);
+        self.focus_active_terminal(window, cx);
     }
 
     /// 确认删除服务器/取消分组。
@@ -3047,15 +3334,27 @@ impl MainWindow {
         let Some(DialogKind::DeleteItem(target)) = self.dialog.clone() else {
             return;
         };
-        match target.kind {
-            ItemKind::Group => {
+        match (target.plugin, target.kind) {
+            (PluginKind::Remote, ItemKind::Group) => {
                 // 原版 delServerGroupConfig：组内服务器逐个取消分组。
                 self.servers
                     .set_group_membership(&target.name, "", &[]);
+                self.servers.save();
             }
-            _ => self.servers.remove(&target.name),
+            (PluginKind::Remote, _) => {
+                self.servers.remove(&target.name);
+                self.servers.save();
+            }
+            (PluginKind::Commands, _) => {
+                self.commands.remove(&target.name);
+                self.commands.save();
+                // 原版删除后同样刷新并清空搜索框（>=2 条时）。
+                if self.commands.commands.len() >= 2 {
+                    self.panel_search
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                }
+            }
         }
-        self.servers.save();
         self.dialog = None;
         // 分组页被清空时退回上一页（原版 GroupPanel::onRefreshList）。
         self.ensure_group_page_valid();
@@ -3076,7 +3375,12 @@ impl MainWindow {
         });
     }
 
-    fn focus_panel_list_deferred(&self, cx: &mut Context<Self>) {
+    fn focus_panel_list_deferred(&mut self, cx: &mut Context<Self>) {
+        // 对话框关闭后焦点回到条目本体（原版 `itemWidget->getFocus()`），
+        // 不再停在铅笔/垃圾桶上；否则接着按 Enter 会重新打开编辑框。
+        if let Some(panel) = self.plugin_panel.as_mut() {
+            panel.func_focus = None;
+        }
         let handle = self.window_handle;
         let focus = self.panel_list_focus.clone();
         cx.defer(move |cx| {
@@ -3539,10 +3843,21 @@ impl MainWindow {
                     )
                     .into_any_element()
             }
-            PluginKind::Commands => div()
-                .px(px(plugins::SPACE as f32))
-                .child(PushButton::new("panel-add-command", "添加命令").stretch())
-                .into_any_element(),
+            PluginKind::Commands => {
+                let add_command = cx.weak_entity();
+                div()
+                    .px(px(plugins::SPACE as f32))
+                    .child(
+                        PushButton::new("panel-add-command", "添加命令")
+                            .stretch()
+                            .on_click(move |_, window, cx| {
+                                let _ = add_command.update(cx, |this, cx| {
+                                    this.open_command_dialog(None, window, cx)
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
         };
         page.child(buttons).into_any_element()
     }
@@ -3848,12 +4163,14 @@ impl MainWindow {
         let group = item.kind == ItemKind::Group;
         let title = item.title.clone();
         let remote = kind == PluginKind::Remote;
+        let command = kind == PluginKind::Commands;
         let item_kind = item.kind;
 
         let weak = cx.weak_entity();
         let focus = self.panel_list_focus.clone();
         let body_title = title.clone();
         let body_group = group;
+        let body_kind = kind;
         let body_weak = weak.clone();
         let mut root = div()
             .id(("panel-item", page_seq * 1000 + index))
@@ -3868,7 +4185,7 @@ impl MainWindow {
             .when(selected, move |d| {
                 d.border_2().border_color(highlight)
             });
-        if remote {
+        if remote || command {
             root = root
                 .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                     let target = entered.then_some(index);
@@ -3887,11 +4204,18 @@ impl MainWindow {
                             panel.func_focus = None;
                             cx.notify();
                         }
-                        if body_group {
-                            // 鼠标点击分组不抢焦点（原版 isFocusOn=false）。
-                            this.show_group_page(&body_title, false, window, cx);
-                        } else {
-                            this.connect_server(&body_title, window, cx);
+                        match body_kind {
+                            // 原版 ListView::itemClicked 直接执行自定义命令。
+                            PluginKind::Commands => {
+                                this.execute_command(&body_title, window, cx);
+                            }
+                            PluginKind::Remote if body_group => {
+                                // 鼠标点击分组不抢焦点（原版 isFocusOn=false）。
+                                this.show_group_page(&body_title, false, window, cx);
+                            }
+                            PluginKind::Remote => {
+                                this.connect_server(&body_title, window, cx);
+                            }
                         }
                     });
                 });
@@ -3928,8 +4252,8 @@ impl MainWindow {
                             .child(item.subtitle.clone()),
                     ),
             );
-        if remote && (hovered || selected || group || func_focused) {
-            // 功能键：分组是箭头（打开分组），服务器是铅笔（编辑）。
+        if (remote || command) && (hovered || selected || group || func_focused) {
+            // 功能键：分组是箭头（打开分组），服务器/自定义命令是铅笔（编辑）。
             let func_icon = if group {
                 crate::icons::panel_action_icon("dt_arrow_right", cx.dtk_is_dark(), 20., window)
             } else {
@@ -3938,6 +4262,7 @@ impl MainWindow {
             let func_weak = weak.clone();
             let func_title = title.clone();
             let func_hover = p.obvious_background().to_hsla();
+            let func_kind = kind;
             // Right 把焦点落到功能键时画 DTK 焦点框（原版 setFocus 效果）。
             let func_ring = func_focused.then_some(highlight);
             root = root.child(
@@ -3966,6 +4291,12 @@ impl MainWindow {
                                 let _ = func_weak.update(cx, |this, cx| {
                                     if group {
                                         this.open_group_dialog(&func_title, window, cx);
+                                    } else if func_kind == PluginKind::Commands {
+                                        this.open_command_dialog(
+                                            Some(func_title.clone()),
+                                            window,
+                                            cx,
+                                        );
                                     } else {
                                         this.open_server_dialog(
                                             Some(func_title.clone()),
@@ -3979,9 +4310,10 @@ impl MainWindow {
                     ),
             );
         }
-        if remote && (hovered || selected || func_focused) {
+        if (remote || command) && (hovered || selected || func_focused) {
             let delete_weak = weak.clone();
             let delete_title = title.clone();
+            let delete_kind = kind;
             let delete_hover = p.obvious_background().to_hsla();
             root = root.child(
                 div()
@@ -4004,7 +4336,12 @@ impl MainWindow {
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = delete_weak.update(cx, |this, cx| {
-                                    this.request_delete(item_kind, &delete_title, cx);
+                                    this.request_delete(
+                                        delete_kind,
+                                        item_kind,
+                                        &delete_title,
+                                        cx,
+                                    );
                                 });
                             })
                             .child(crate::icons::panel_action_icon(
@@ -5319,13 +5656,25 @@ impl MainWindow {
                 self.render_server_dialog(dialog, window, cx)
             }
             Some(DialogKind::GroupConfig(dialog)) => self.render_group_dialog(dialog, window, cx),
+            Some(DialogKind::CommandConfig(dialog)) => {
+                self.render_command_dialog(dialog, window, cx)
+            }
             Some(DialogKind::DeleteItem(target)) => {
-                let (title, message) = plugins::delete_dialog_text(target.kind, &target.name);
+                let (title, message) =
+                    plugins::delete_dialog_text(target.plugin, target.kind, &target.name);
+                let from_edit = target.from_edit;
+                let ok_label = if from_edit { "确 认" } else { "删 除" };
                 let weak = cx.weak_entity();
-                let dialog = Dialog::new("confirm-delete-item")
-                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)))
-                    .title(title)
-                    .message(message)
+                let mut dialog = Dialog::new("confirm-delete-item")
+                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)));
+                dialog = if from_edit {
+                    // 原版编辑对话框的删除链接：`dlgDelete->setTitle(...)`，
+                    // 无正文，按钮是 取消 / 确认。
+                    dialog.title(format!("您确定要删除 {} 吗？", target.name))
+                } else {
+                    dialog.title(title).message(message)
+                };
+                let dialog = dialog
                     .button(
                         DialogButton::new("confirm-delete-cancel", "取 消").on_click(
                             cx.listener(|this, _, _, cx| {
@@ -5336,7 +5685,7 @@ impl MainWindow {
                         ),
                     )
                     .button(
-                        DialogButton::warning("confirm-delete-ok", "删 除").on_click(
+                        DialogButton::warning("confirm-delete-ok", ok_label).on_click(
                             move |_, window, cx| {
                                 let _ = weak
                                     .update(cx, |this, cx| this.confirm_delete(window, cx));
@@ -5690,7 +6039,12 @@ impl MainWindow {
                                 cx.stop_propagation();
                                 let _ = del_weak.update(cx, |this, cx| {
                                     this.dialog = None;
-                                    this.request_delete(ItemKind::Item, &del_name, cx);
+                                    this.request_delete(
+                                        PluginKind::Remote,
+                                        ItemKind::Item,
+                                        &del_name,
+                                        cx,
+                                    );
                                 });
                             }),
                     ),
@@ -6018,6 +6372,240 @@ impl MainWindow {
             );
         }
         self.modal(cx, "group-dialog", body).into_any_element()
+    }
+
+    /// 自定义命令添加/编辑对话框（原版 `CustomCommandOptDlg`）：
+    /// 459×(262|296)，名称/命令/快捷键三行 + （编辑时）删除命令 + 按钮。
+    fn render_command_dialog(
+        &self,
+        state: &CommandDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let compact = matches!(cx.dtk_theme().size_mode(), SizeMode::Compact);
+        let h = line_edit_height_for(cx) as f32;
+        let editing = state.editing.is_some();
+        let width = plugins::COMMAND_DIALOG_WIDTH as f32;
+        let close_weak = cx.weak_entity();
+        let header = div()
+            .h(px(50.))
+            .flex()
+            .items_center()
+            .pl(px(12.))
+            .child(crate::icons::app_icon(36.0, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if editing { "编辑命令" } else { "添加命令" }),
+            )
+            .child(
+                IconButton::new("command-dialog-close", DtkIcon::from_theme("window-close"))
+                    .on_click(move |_, _, cx| {
+                        let _ = close_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    }),
+            );
+
+        // 原版行布局：左右边距 28/30，标签固定区 + 285 宽输入框，行距 10。
+        let row = |label: &'static str, field: AnyElement| {
+            div()
+                .h(px(h))
+                .flex()
+                .items_center()
+                .pl(px(28.))
+                .pr(px(30.))
+                .child(
+                    div()
+                        .w(px(width - 28. - 30. - 285.))
+                        .text_size(px(16.))
+                        .child(label),
+                )
+                .child(div().w(px(285.)).h(px(h)).child(field))
+        };
+        let name_row = row(
+            "名称：",
+            dialog_field(&self.command_inputs.name, 285., cx).into_any_element(),
+        );
+        let command_row = row(
+            "命令：",
+            dialog_field(&self.command_inputs.command, 285., cx).into_any_element(),
+        );
+        let shortcut_row = row(
+            "快捷键：",
+            div()
+                .w(px(285.))
+                .h(px(h))
+                .child(KeySequenceEdit::new(
+                    "command-shortcut-edit",
+                    &self.command_inputs.shortcut,
+                ))
+                .into_any_element(),
+        );
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(name_row)
+            .child(command_row)
+            .child(shortcut_row);
+
+        let cancel_weak = cx.weak_entity();
+        let save_weak = cx.weak_entity();
+        let divider = div()
+            .w(px(3.))
+            .h(px(28.))
+            .bg(p.item_background().to_hsla());
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .px(px(10.))
+            .pb(px(10.))
+            .child(
+                PushButton::new("command-cancel", "取 消")
+                    .stretch()
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(divider)
+            .child(
+                PushButton::suggest("command-save", if editing { "保 存" } else { "添 加" })
+                    .stretch()
+                    .on_click(move |_, window, cx| {
+                        let _ = save_weak
+                            .update(cx, |this, cx| this.save_command_dialog(window, cx));
+                    }),
+            );
+
+        let mut body = div()
+            .w(px(width))
+            .relative()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(content);
+        if editing {
+            // 原版 m_deleteCmdWidget：高 54，删除命令居中（红字链接）。
+            let delete_weak = cx.weak_entity();
+            let name = state.editing.clone().unwrap_or_default();
+            body = body.child(
+                div()
+                    .h(px(54.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("command-delete-link")
+                            .cursor_pointer()
+                            .text_size(px(16.))
+                            .text_color(p.text_warning().to_hsla())
+                            .hover(|d| d.underline())
+                            .on_click(move |_, _, cx| {
+                                let name = name.clone();
+                                let _ = delete_weak.update(cx, |this, cx| {
+                                    // 原版 slotDelCurCustomCommand：reject 编辑
+                                    // 对话框后弹“您确定要删除 X 吗？”确认框。
+                                    this.dialog =
+                                        Some(DialogKind::DeleteItem(DeleteItem {
+                                            plugin: PluginKind::Commands,
+                                            kind: ItemKind::Item,
+                                            name,
+                                            from_edit: true,
+                                        }));
+                                    cx.notify();
+                                });
+                            })
+                            .child("删除命令"),
+                    ),
+            );
+        }
+        if compact {
+            body = body.child(div().h(px(10.)));
+        } else {
+            // 原版非紧凑：添加 262 / 编辑 296 固定高，按钮贴底。
+            body = body.h(px(if editing {
+                plugins::COMMAND_DIALOG_HEIGHT_EDIT as f32
+            } else {
+                plugins::COMMAND_DIALOG_HEIGHT_ADD as f32
+            }));
+            body = body.child(div().flex_1());
+        }
+        body = body.child(buttons);
+
+        // DAlertControl：提示浮在对应行下方，不改变布局高度。
+        if let Some(error) = state.error.as_ref() {
+            let row_index = match error.field() {
+                plugins::CommandField::Name => 0.0,
+                plugins::CommandField::Command => 1.0,
+            };
+            let top = 50.0 + row_index * (h + 10.0) + h + 2.0;
+            body = body.child(
+                div()
+                    .id("command-field-alert")
+                    .occlude()
+                    .absolute()
+                    .left(px(28.))
+                    .top(px(top))
+                    .w(px(285.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(hsla(0.0, 0.75, 0.48, 0.96))
+                    .text_size(px(12.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                    .child(error.message()),
+            );
+        }
+        let base = self.modal(cx, "command-dialog", body);
+        if state.duplicate_alert {
+            let ok_weak = cx.weak_entity();
+            let alert = Dialog::new("command-duplicate-alert")
+                .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
+                .title("该名称已存在，请重新输入")
+                .button(DialogButton::new("command-duplicate-ok", "确 定").on_click(
+                    move |_, _, cx| {
+                        let _ = ok_weak.update(cx, |this, cx| {
+                            if let Some(DialogKind::CommandConfig(dialog)) =
+                                this.dialog.as_mut()
+                            {
+                                dialog.duplicate_alert = false;
+                            }
+                            cx.notify();
+                        });
+                    },
+                ))
+                .on_close(cx.listener(|this, _, _, cx| {
+                    if let Some(DialogKind::CommandConfig(dialog)) = this.dialog.as_mut() {
+                        dialog.duplicate_alert = false;
+                    }
+                    cx.notify();
+                }));
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .size_full()
+                .child(base)
+                .child(self.modal(cx, "command-duplicate-layer", alert))
+                .into_any_element()
+        } else {
+            base
+        }
     }
 
     fn modal(&self, cx: &mut Context<Self>, id: &'static str, content: impl IntoElement) -> AnyElement {
@@ -6621,6 +7209,21 @@ impl Render for MainWindow {
         // （写入 PTY），冒泡阶段收不到。Tab 仍留在冒泡阶段——终端聚焦时
         // Tab 必须写入 PTY，不能抢。
         root = root.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            // 自定义命令快捷键：原版 ShortcutManager 给每条命令注册一个
+            // WindowShortcut 的 QAction，窗口内任意焦点（终端/面板/搜索框）
+            // 都生效；模态对话框或菜单抓键盘时不触发。
+            if this.dialog.is_none()
+                && !this.menu_open
+                && this.popup_menu.is_none()
+                && this.custom_theme.is_none()
+                && this.shortcut_conflict.is_none()
+            {
+                if let Some(name) = this.custom_command_for(&event.keystroke) {
+                    this.execute_command(&name, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if event.keystroke.key == "escape" && this.shortcut_conflict.is_some() {
                 this.shortcut_conflict = None;
                 cx.stop_propagation();
@@ -6640,8 +7243,18 @@ impl Render for MainWindow {
                         return;
                     }
                 }
+                if let Some(DialogKind::CommandConfig(dialog)) = this.dialog.as_mut() {
+                    if dialog.duplicate_alert {
+                        dialog.duplicate_alert = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
                 match this.dialog.as_ref() {
-                    Some(DialogKind::ServerConfig(_)) | Some(DialogKind::GroupConfig(_)) => {
+                    Some(DialogKind::ServerConfig(_))
+                    | Some(DialogKind::GroupConfig(_))
+                    | Some(DialogKind::CommandConfig(_)) => {
                         this.dialog = None;
                         this.focus_panel_list_deferred(cx);
                         cx.stop_propagation();

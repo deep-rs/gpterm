@@ -2364,6 +2364,12 @@ impl Terminal {
             .collect()
     }
 
+    /// 当前选区文本（原版 `MainWindow::selectedText()`，自定义命令“添加”
+    /// 对话框用它预填命令框）；空选区返回空串。
+    pub fn selected_text(&self) -> String {
+        self.selection_text().unwrap_or_default()
+    }
+
     /// 当前选区文本（原版 `TerminalDisplay::selectedText()`）；空选区视为无。
     fn selection_text(&self) -> Option<String> {
         self.term

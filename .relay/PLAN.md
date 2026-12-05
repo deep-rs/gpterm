@@ -24,12 +24,12 @@
 - [x] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
 - [x] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
 - [x] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
-- [ ] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
+- [x] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
 - [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M6
-- 下一步精确动作：T23 已完成（远程管理 1:1：服务器/分组对话框、分组页与组内搜索、删除确认、键盘导航、ssh 连接命令/密码注入；`docs/parity.md` 5.1/5.2/5.3 已更新，已知差异见第 6 条）。下一步 **M6/T24 自定义命令 1:1（分组/搜索/增删改/执行目标）**：按 `customcommandoptdlg.cpp` 复刻命令名/命令/快捷键对话框（快捷键冲突提示复用 T20 校验）、条目执行命令（当前终端 cwd、换行发送）、删除确认与搜索页执行；复用 T23 的面板/叠层与 `EditableComboBox`。之后 M6 收口。
+- 下一步精确动作：T24 已完成（自定义命令 1:1：条目执行/快捷键全局触发、悬停编辑与删除、添加/编辑对话框含名称/命令/快捷键录制与校验、添加预填选区、两套删除确认、搜索页执行、`command-config.conf` CRUD 与 QSettings 值转义；`docs/parity.md` 5.5/5.6 已更新，已知差异见第 7 条）。下一步 **M6 收口**：核对 M6 验收项（远程管理+自定义命令面板、配置双向兼容）、检查 `docs/parity.md` 5.x 无遗漏、写 HANDOFF-018、`relay.js task verify/done T24` 并关闭 M6，然后进入 **M7/T25 DBus 单实例与参数转发**。
 - M5 遗留差异（不阻塞 M6）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M6）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
@@ -39,7 +39,7 @@
 
 - [x] T22 右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）
 - [x] T23 远程管理 1:1：分组/搜索/增删改/认证字段/连接命令
-- [ ] T24 自定义命令 1:1：分组/搜索/增删改/执行目标
+- [x] T24 自定义命令 1:1：分组/搜索/增删改/执行目标
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -63,6 +63,8 @@
 - 2026-12-05 M6/T22 完成（手工 Xvfb 验收，改动待提交）：右侧插件面板与查找栏框架——`src/plugins.rs` 固化 RightPanel/CommonPanel/ListView/PageSearchBar 的度量与纯逻辑（面板 260、250ms/300ms OutQuad、项 220×60/52、图标 44、标签 40、文本 138、查找栏 382×62、6px 阴影边距/7px 内边距/10 间距、搜索匹配与 comparator 排序）；`src/app.rs` 用 `PluginPanel{kind,page,prev_page,seq}` + `with_animation` 实现滑入/滑出与页内左右转场，管理页/搜索结果页/空态、面板搜索框（仅 Enter）、返回键（track_focus + Highlight 描边）、浮动 PageSearchBar（透明 body + 阴影、DAlertControl 告警底色、Enter/Shift+Enter、Esc/终端左键/右键/打开插件收起、与面板互斥）。**坑 1**：gpui 只有 `id` 不会生成 hitbox，面板/查找栏本体必须 `.occlude()`，否则点击穿透到终端触发 `leftMouseClick` 收起面板。**坑 2**：查找快捷键键名是 `terminal/find`（不是 advanced/find）；焦点在面板/查找栏时在 root capture 层补响应查找/自定义命令/远程管理快捷键（原版 QShortcut 窗口级语义）。`Terminal::find_next` 改为返回命中 bool 供告警态，`TerminalAction::LeftClicked` 由左键按下发出。`docs/parity.md` 五、拆出 5.1/5.5/5.7；已知差异：条目点击（连接/执行）、悬停编辑/删除按钮、底部添加按钮动作与列表键盘导航留 T23/T24。
 
 - 2026-12-05 M6/T23 完成（手工 Xvfb 边界验收，改动待提交）：远程管理 1:1——服务器对话框（459 宽、392/630/670 高按视口夹取可滚、校验顺序：空名→未 trim 长度>32→空地址→端口 0..65535→空用户→重名 DDialog、告警气泡挂字段、证书平台文件框、密码眼睛、高级 EditableComboBox/编码/退格/删除、编辑+高级删除红链）、分组对话框（380 宽、组名空/>30 告警、整行/复选框切换、勾选改新组未勾旧成员退组）、分组页组内搜索、条目悬停铅笔/垃圾桶与 Right→铅笔焦点→Enter 编辑、删除服务器/分组确认、返回键 Enter/Space/Left、返回主列表把焦点还给原分组条目。**坑 1**：`ServerConfigOptDlg` 等在原版是独立 QDialog，Esc 由 QDialog 关闭——本移植在 root capture 补 Esc（重名告警先关）。**坑 2**：裸 `div()` 包两层 absolute 弹窗会以 0 高为锚点整体偏移，叠层容器必须自己 absolute+size_full。**坑 3**：`on_click` 需要 stateful（`.id()`）。**坑 4**：xdotool 的 move+click 同帧时 GPUI 可能还没处理移动，脚本必须 move 后 sleep 再 click（否则“按钮点不动”是假象）。**坑 5**：分组对话框整行点击需给复选框容器 on_click stop_propagation，否则双触发。连接链路：Ctrl+U→100ms→`expect -f /tmp/terminal-<rand> ... 'NoPrivateKeyPath' ''`→100ms 判 /proc comm=expect→设远程 title/erase/编码；密码不进 argv，1s 内嗅探提示符注入（空密码不处理）。已知差异见 parity 第 6 条（端口文本域、密码内存-only/PTY 注入、平台文件框、窗口内叠层、自绘告警、Lucide 删除图标）。
+
+- 2026-12-05 M6/T24 完成（手工 Xvfb 边界验收，改动待提交）：自定义命令 1:1——`CustomCommandOptDlg` 459×262/296（非紧凑）、名称/命令/快捷键三行（285 输入框、边距 28/30、行距 10）、编辑态 54px 红色“删除命令”链接；校验顺序名称 trim 空→UTF-16 长度>32→命令 trim 空→新增/改名重名（“该名称已存在，请重新输入”+确定），命令保留原文；快捷键 `KeySequenceEdit` 录制（Backspace 清空、Esc 还原并关对话框、单键 F1–F12/Num*/内置/设置项/自定义命令冲突校验并还原，复用 T20）；添加预填终端选区；保存写 `command-config.conf`（无条件 Command/Shortcut 空值、QSettings/SettingIO 转义与 `\xHH` 反解、改名按旧名替换）；条目点击/Enter/Space 执行（补 `\n` 发当前终端、收起面板、焦点回终端），悬停铅笔/垃圾桶、Right→铅笔→Enter 编辑；删除链接确认“您确定要删除 X 吗？”+取消/确认，垃圾桶确认“删除自定义命令”+正文+取消/删除；搜索页结果可执行/编辑/删除；列表 >=2 时刷新清空搜索框；自定义快捷键在窗口捕获层按 QAction WindowShortcut 语义全局触发（模态/菜单期间禁用）。**坑 1**：对话框关闭后必须清 `func_focus`，否则紧接着 Enter 会重新打开编辑框（原版焦点回 ItemWidget 本体）。**坑 2**：`render_panel_item` 原先把悬停/点击限定在 Remote，命令面板接入时需按 plugin 分派点击/铅笔/垃圾桶而非复制一套。**坑 3**：xdotool 坐标是根窗口坐标，截图是窗口坐标；搜索框出现会下移列表，测铅笔前先确认当前布局。已知差异见 parity 第 7 条（窗口内叠层/自绘告警、添加后焦点回列表而非添加按钮、Num* 录制限制）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
