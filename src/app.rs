@@ -628,6 +628,11 @@ pub struct MainWindow {
     /// 启动模式（原版 `m_IfUseLastSize` 的来源）：maximum/fullscreen/
     /// splitscreen 启动的窗口关闭时不写 `wininfo-config.conf`。
     mode: WindowMode,
+    /// 雷神窗口（原版 `m_isQuakeWindow`）：自绘标题栏只有标签条、方角、
+    /// 失焦自动隐藏、关闭时只写 quake 高度。
+    quake_mode: bool,
+    /// 失焦隐藏轮询用：窗口本轮是否曾经处于激活态（避免创建/恢复瞬间误隐藏）。
+    quake_was_active: bool,
     /// Windowed geometry kept while maximized, so it is what gets persisted
     /// when the user closes a maximized window.
     restore_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
@@ -1035,7 +1040,13 @@ impl MainWindow {
         let startup = theme::startup_theme(&settings.theme, &settings.expand_theme);
         // 原版 `initWindowAttribute` 与窗口构建（`main.rs`）使用同一套解析：
         // 命令行 `-m` 优先，其次 `advanced.window.use_on_starting`。
-        let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
+        // 雷神窗口忽略启动模式（QuakeWindow::initWindowAttribute 自己算几何）。
+        let quake_mode = cli.quake_mode;
+        let mode = if quake_mode {
+            WindowMode::Normal
+        } else {
+            WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting)
+        };
         let mut this = Self {
             settings,
             scheme,
@@ -1050,6 +1061,8 @@ impl MainWindow {
             maximized: mode == WindowMode::Maximum,
             fullscreen: mode == WindowMode::Fullscreen,
             mode,
+            quake_mode,
+            quake_was_active: false,
             restore_bounds: None,
             drag_pending: false,
             menu_open: false,
@@ -1122,10 +1135,66 @@ impl MainWindow {
         // `closeEvent` 一样持久化几何；自绘标题栏的关闭按钮走 on_close。
         let close_weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = close_weak.update(cx, |this, cx| this.save_window_state(window, cx));
+            // 原版 onMainwindowClosed：怕的是关闭的窗口已在退出流程里，
+            // 只要还有其它窗口（含隐藏雷神窗）就不退出进程。
+            let last_window = cx.windows().len() <= 1;
+            let _ = close_weak.update(cx, |this, cx| {
+                this.save_window_state(window, cx);
+                if this.quake_mode {
+                    // 原版析构时 WindowsManager 把 m_quakeWindow 置空。
+                    cx.global_mut::<crate::quake::QuakeState>().handle = None;
+                    cx.global_mut::<crate::quake::QuakeState>().hidden = false;
+                }
+            });
+            if last_window {
+                cx.defer(|cx| cx.quit());
+            }
             true
         });
+        if this.quake_mode {
+            this.spawn_quake_auto_hide(window, cx);
+        }
         this
+    }
+
+    /// 原版 `QuakeWindow::onAppFocusChangeForQuake`：开启
+    /// `advanced.window.auto_hide_raytheon_window` 时，窗口从激活变成失活后
+    /// 自动隐藏。GPUI 没有窗口级激活回调，这里用 250ms 轮询（商品机开销可忽略）。
+    fn spawn_quake_auto_hide(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let Ok(()) = this.update_in(cx, |this, window, cx| {
+                    if !this.quake_mode {
+                        return;
+                    }
+                    let active = window.is_window_active();
+                    let visible = window.is_visible();
+                    if active {
+                        this.quake_was_active = true;
+                    } else if this.quake_was_active
+                        && visible
+                        && this.settings.window_auto_hide_raytheon
+                    {
+                        this.hide_quake(window, cx);
+                        this.quake_was_active = false;
+                    } else if !visible {
+                        this.quake_was_active = false;
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
+    }
+
+    fn hide_quake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::quake::save_height(window);
+        cx.global_mut::<crate::quake::QuakeState>().hidden = true;
+        window.minimize_window();
     }
 
     /// 接管从其他窗口拖出的标签：终端实体本身可跨窗口复用（GPUI 实体是
@@ -1699,6 +1768,11 @@ impl MainWindow {
     /// 2. 窗口恰好是半屏尺寸（或高度 +1）不写；
     /// 3. 最大化/全屏/最小化状态下不写被撑满的尺寸，写最大化前的还原尺寸。
     fn save_window_state(&self, window: &Window, cx: &App) {
+        // 原版 QuakeWindow::saveWindowSize 只写 quake_window_height。
+        if self.quake_mode {
+            crate::quake::save_height(window);
+            return;
+        }
         if !self.mode.persists_geometry() {
             return;
         }
@@ -2379,6 +2453,10 @@ impl MainWindow {
     }
 
     fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 原版 QuakeWindow 不提供最大化/全屏（switchFullscreen 直接 return）。
+        if self.quake_mode {
+            return;
+        }
         // 全屏时最大/还原按钮仍可见（DTK 全屏标题栏保留按钮组）；不叠加
         // 最大化，避免把撑满的尺寸写成还原尺寸。
         if self.fullscreen || window.is_fullscreen() {
@@ -2401,6 +2479,9 @@ impl MainWindow {
     /// 原版 `NormalWindow::switchFullscreen`：全屏同样不把撑满的尺寸写进
     /// wininfo；退出全屏后焦点交还终端。标题栏的“退出全屏”按钮与 F11 共用。
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quake_mode {
+            return;
+        }
         let was_fullscreen = self.fullscreen || window.is_fullscreen();
         if !was_fullscreen && !self.maximized && self.restore_bounds.is_none() {
             self.restore_bounds = Some(window.bounds());
@@ -5533,6 +5614,9 @@ impl MainWindow {
         let max_y = (viewport.height.as_f32() - height).max(0.0);
         let x = popup.position.x.as_f32().clamp(0.0, max_x);
         let y = popup.position.y.as_f32().clamp(0.0, max_y);
+        // 窗口很矮（雷神窗最小 185px）时菜单可能放不下：窗内叠层限制高度
+        // 并滚动，避免项被窗口底边裁掉。
+        let menu_max_height = (viewport.height.as_f32() - y - 4.0).max(0.0);
         let normal = self.rename_normal.clone();
         let remote = self.rename_remote.clone();
         // 设置对话框的“插入”菜单写的是设置里的两个标题格式输入框。
@@ -5540,6 +5624,7 @@ impl MainWindow {
         let settings_remote = self.inputs.remote_title.clone();
         let menu = TitlebarMenu::new(id)
             .items(items)
+            .max_height(px(menu_max_height))
             .on_item(move |action, window, cx| {
                 let _ = item_weak.update(cx, |this, cx| {
                     this.popup_menu = None;
@@ -6895,7 +6980,7 @@ impl Render for MainWindow {
         // 窗口不用 gpui-component 的 WindowBorder 壳（见 main.rs）：根容器自己
         // 按系统圆角裁切；无合成器时 live_window_radius() 为 0，退化为方角。
         // 半屏启动按原版 `setWindowRadius(0)` 强制方角。
-        let window_radius = if self.mode.is_split_screen() {
+        let window_radius = if self.mode.is_split_screen() || self.quake_mode {
             0.0
         } else {
             dtk_gpui::widgets::live_window_radius()
@@ -6961,11 +7046,24 @@ impl Render for MainWindow {
                 let weak = weak.clone();
                 move |index, position, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.detach_tab(*index, *position, window, cx);
+                        // 原版雷神窗口拖出标签时不移动/不新建普通窗口。
+                        if !this.quake_mode {
+                            this.detach_tab(*index, *position, window, cx);
+                        }
                     });
                 }
             });
-        let titlebar = Titlebar::new("main-titlebar")
+        let titlebar = if self.quake_mode {
+            // 原版 QuakeWindow 的自绘 TitleBar 只有标签条（系统标题栏高度置 0），
+            // 没有应用图标、菜单和窗口按钮；标签条左对齐、整窗方角。
+            div()
+                .w_full()
+                .h(px(tb_h as f32))
+                .overflow_hidden()
+                .bg(p.window().to_hsla())
+                .child(tabbar)
+        } else {
+            let titlebar = Titlebar::new("main-titlebar")
             .height(tb_h)
             .icon(crate::icons::app_icon(
                 if matches!(mode, SizeMode::Compact) { 20. } else { 24. },
@@ -7029,7 +7127,9 @@ impl Render for MainWindow {
                         this.dialog = None;
                         cx.notify();
                     });
-                    cx.quit();
+                    // 原版 WindowsManager：只关闭当前窗口；进程在最后一个普通
+                    // 窗口/雷神窗口都释放后才退出。多窗口下不能直接 cx.quit()。
+                    window.remove_window();
                 }
             })
             .on_double_click({
@@ -7076,6 +7176,8 @@ impl Render for MainWindow {
                 }),
             )
             .child(titlebar);
+            titlebar
+        };
 
         let panes = if let Some(tab) = self.tabs.get(self.active_tab) {
             self.render_pane_node(&tab.root, window, cx)

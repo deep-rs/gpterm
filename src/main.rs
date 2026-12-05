@@ -8,6 +8,7 @@ mod fonts;
 mod icons;
 mod keys;
 mod plugins;
+mod quake;
 mod settings_ui;
 mod shortcuts;
 mod single_instance;
@@ -72,6 +73,19 @@ fn window_options_impl(
     requested_origin: Option<Point<gpui_kit::Pixels>>,
     cx: &App,
 ) -> WindowOptions {
+    base_window_options(
+        settings,
+        Some(window_bounds_for(mode, requested_origin, cx)),
+        cx,
+    )
+}
+
+/// 普通窗口与雷神窗口共用的表面/标题栏/图标选项。
+pub(crate) fn base_window_options(
+    settings: &Settings,
+    window_bounds: Option<WindowBounds>,
+    _cx: &App,
+) -> WindowOptions {
     // 有合成器时窗口表面保持 ARGB：顶窗四角由根容器圆角裁切透出桌面。
     // 不透明度 < 100 时终端区域还要靠这层 alpha 混合，模糊由窗管协议处理。
     let surface_transparent = dtk_gpui::widgets::window_effects::has_composite();
@@ -86,7 +100,7 @@ fn window_options_impl(
         WindowBackgroundAppearance::Opaque
     };
     WindowOptions {
-        window_bounds: Some(window_bounds_for(mode, requested_origin, cx)),
+        window_bounds,
         titlebar: Some(TitlebarOptions {
             title: Some(SharedString::from("深度终端")),
             appears_transparent: true,
@@ -193,6 +207,10 @@ fn open_terminal_window(
     scheme: &theme::ColorScheme,
     initial: bool,
 ) {
+    if cli.quake_mode {
+        open_quake_window(cx, cli, settings, scheme);
+        return;
+    }
     let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
     let options = if initial {
         window_options(settings, mode, cx)
@@ -216,6 +234,70 @@ fn open_terminal_window(
             }
         }
         Err(error) => eprintln!("deepin-terminal: 无法打开窗口: {error}"),
+    }
+}
+
+/// 原版 `WindowsManager::runQuakeWindow`：已有雷神窗则切换显隐，否则创建。
+/// 首次创建后由 DBus 转发的 `-q`/Alt+F2 再次进入这里切换。
+fn open_quake_window(
+    cx: &mut App,
+    cli: &cli::Cli,
+    settings: &Settings,
+    scheme: &theme::ColorScheme,
+) {
+    if let Some(handle) = cx.global::<quake::QuakeState>().handle {
+        let active = handle
+            .update(cx, |_, window, _| window.is_window_active())
+            .ok();
+        if let Some(active) = active {
+            let hidden = cx.global::<quake::QuakeState>().hidden;
+            if hidden {
+                // 原版：不可见 → show + 动画 + activateWindow。
+                cx.global_mut::<quake::QuakeState>().hidden = false;
+                let _ = handle.update(cx, |_, window, _| {
+                    window.activate_window();
+                    quake::place_at_origin(window);
+                });
+            } else if !active {
+                // 原版：可见但未激活 → 只激活并聚焦当前页。
+                let _ = handle.update(cx, |_, window, _| {
+                    window.activate_window();
+                    quake::place_at_origin(window);
+                });
+            } else {
+                // 原版：可见且已激活 → hideQuakeWindow（动画后 hide）。
+                let _ = handle.update(cx, |_, window, _| quake::save_height(window));
+                cx.global_mut::<quake::QuakeState>().hidden = true;
+                let _ = handle.update(cx, |_, window, _| window.minimize_window());
+            }
+            return;
+        }
+        // 窗口已被销毁：清掉句柄后重建。
+        cx.global_mut::<quake::QuakeState>().handle = None;
+        cx.global_mut::<quake::QuakeState>().hidden = false;
+    }
+
+    let options = quake::window_options(settings, cx);
+    let cli = cli.clone();
+    let settings = settings.clone();
+    let scheme = scheme.clone();
+    match cx.open_window(options, move |window, cx| {
+        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, window, cx))
+    }) {
+        Ok(handle) => {
+            cx.global_mut::<quake::QuakeState>().handle = Some(handle.into());
+            cx.global_mut::<quake::QuakeState>().hidden = false;
+            let _ = handle.update(cx, |_, window, cx| {
+                window.defer(cx, |window, cx| {
+                    // 窗口映射后再设置 WM 状态/位置，避免窗管忽略创建前的请求。
+                    quake::place_at_origin(window);
+                    quake::apply_height_limit(window, cx);
+                    quake::set_always_on_top(window);
+                    window.activate_window();
+                });
+            });
+        }
+        Err(error) => eprintln!("deepin-terminal: 无法打开雷神窗口: {error}"),
     }
 }
 
@@ -280,6 +362,7 @@ fn main() {
         gpui_kit::init(cx);
         dtk_gpui::theme::DtkTheme::init(cx, theme::color_type(&scheme));
         dtk_gpui::icons::DtkIconState::init(cx);
+        quake::init(cx);
         open_terminal_window(cx, &cli, &settings, &scheme, true);
         // DBus `entry(as)` 的接收端：每条参数在已有进程里新开一个窗口
         // （原版 `Service::Entry` → `createNormalWindow`）。

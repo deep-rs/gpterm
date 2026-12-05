@@ -1216,11 +1216,13 @@ dependencies = [
  "log",
  "once_cell",
  "portable-pty",
+ "raw-window-handle",
  "regex",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
  "unicode-width",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

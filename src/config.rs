@@ -1094,7 +1094,7 @@ impl WindowState {
         Self::save_to(self, &Self::path());
     }
 
-    /// 读-改-写：保留原版写入的其他键（如 quake_window_Height）。
+    /// 读-改-写：保留原版写入的其他键（如 quake_window_height）。
     pub fn save_to(&self, path: &Path) {
         let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         if let Ok(text) = fs::read_to_string(path) {
@@ -1106,6 +1106,54 @@ impl WindowState {
         upsert_ini_entry(general, "window_width", (self.width.round() as i64).to_string());
         upsert_ini_entry(general, "window_height", (self.height.round() as i64).to_string());
         // wininfo-config.conf 由原版普通 QSettings 写出，风格是 `key=value`。
+        let _ = write_ini_sections_with(path, &sections, "=");
+    }
+
+    /// 原版 `QuakeWindow::getQuakeHeight`：读 `[General] quake_window_height`，
+    /// 缺省/非法时调用方按屏高 1/3 处理。原版键名历史上有 `quake_window_Height`
+    /// 大小写差异，这里两者都认，写回统一用现行 `quake_window_height`。
+    pub fn load_quake_height() -> Option<f64> {
+        Self::load_quake_height_from(&Self::path())
+    }
+
+    pub fn load_quake_height_from(path: &Path) -> Option<f64> {
+        let text = fs::read_to_string(path).ok()?;
+        for (section, entries) in parse_ini_sections(&text) {
+            if !section.eq_ignore_ascii_case("General") {
+                continue;
+            }
+            for (key, value) in entries {
+                if key.eq_ignore_ascii_case("quake_window_height") {
+                    let height = value.trim().parse::<f64>().ok()?;
+                    if height > 0.0 {
+                        return Some(height);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 原版 `QuakeWindow::saveWindowSize`：只写雷神高度，不碰普通窗口几何。
+    pub fn save_quake_height(height: f64) {
+        Self::save_quake_height_to(height, &Self::path());
+    }
+
+    pub fn save_quake_height_to(height: f64, path: &Path) {
+        let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        if let Ok(text) = fs::read_to_string(path) {
+            for (section, entries) in parse_ini_sections(&text) {
+                sections.insert(section, entries);
+            }
+        }
+        let general = sections.entry("General".to_string()).or_default();
+        // 统一迁移到现行键名，避免旧 `quake_window_Height` 与新键并存。
+        general.retain(|(key, _)| !key.eq_ignore_ascii_case("quake_window_height"));
+        upsert_ini_entry(
+            general,
+            "quake_window_height",
+            (height.round() as i64).to_string(),
+        );
         let _ = write_ini_sections_with(path, &sections, "=");
     }
 }
@@ -1793,5 +1841,29 @@ mod theme_compat_tests {
         assert!(text.contains("[QuakeMode]"), "未知段必须保留：{text}");
         assert!(text.contains("enabled=true"));
         assert!(text.contains("window_width=1200"));
+    }
+
+    #[test]
+    fn quake_height_roundtrip_and_preserves_normal_geometry() {
+        let path = scratch("quake-height.conf");
+        fs::write(
+            &path,
+            "[General]\nwindow_width=1000\nwindow_height=600\nquake_window_Height=321\n\n[Other]\nkeep=1\n",
+        )
+        .expect("写入样本");
+
+        // 原版历史键名 `quake_window_Height` 也要能读。
+        assert_eq!(WindowState::load_quake_height_from(&path), Some(321.0));
+
+        WindowState::save_quake_height_to(400.0, &path);
+        assert_eq!(WindowState::load_quake_height_from(&path), Some(400.0));
+
+        let text = fs::read_to_string(&path).expect("读取写回文件");
+        assert!(text.contains("quake_window_height=400"));
+        assert!(!text.contains("quake_window_Height=321"), "旧键名应迁移：{text}");
+        assert!(text.contains("window_width=1000"));
+        assert!(text.contains("window_height=600"));
+        assert!(text.contains("[Other]"));
+        assert!(text.contains("keep=1"));
     }
 }

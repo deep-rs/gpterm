@@ -2501,6 +2501,7 @@ impl Terminal {
         &mut self,
         entries: Vec<MenuEntry>,
         submenu_left: bool,
+        max_height: gpui_kit::Pixels,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         use dtk_gpui::widgets::{TitlebarMenu, TitlebarMenuItem};
@@ -2528,6 +2529,7 @@ impl Terminal {
         .items(entries.iter().map(to_item))
         .open_submenu(self.context_submenu)
         .submenu_left(submenu_left)
+        .max_height(max_height)
         .on_item(move |action, window, cx| {
             // 先同步收起菜单（短借用），再在下一帧处理动作。
             let menu_weak = item_weak.clone();
@@ -2785,6 +2787,10 @@ impl Render for Terminal {
                 .min((pane_width - width).max(0.0))
                 .max(0.0);
             let y = position.y.as_f32().clamp(min_y, max_y);
+            // 雷神窗很矮时（最小 185px）菜单比窗口还高：QMenu 是屏幕级弹窗，
+            // 可以越出窗口；窗口内叠层只能把菜单限制在视口内并滚动。
+            let menu_top = (pane_top + y).max(0.0);
+            let menu_max_height = (viewport_height - menu_top - 4.0).max(0.0);
             let submenu_left = x + width * 2.0 > pane_width;
             // 透明遮罩盖住整个窗格：菜单打开期间点击外部只关闭菜单，
             // 不触发选区/输入（QMenu 的弹出抓取语义）。纵向延伸到标题栏，
@@ -2815,7 +2821,12 @@ impl Render for Terminal {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.paint_context_menu(entries, submenu_left, cx)),
+                    .child(self.paint_context_menu(
+                        entries,
+                        submenu_left,
+                        px(menu_max_height),
+                        cx,
+                    )),
             );
         }
 

@@ -20,7 +20,7 @@
 | 1.3 | 窗口几何持久化（`wininfo-config.conf`） | `windowsmanager.cpp` | `src/config.rs` `WindowState`、`src/app.rs` | ✅ | 读写原版 `[General] window_width/window_height`，保留未知键（quake 等）；原版不持久化坐标。T18 补齐 `saveWindowSize` 过滤：非 normal 启动不写、半屏尺寸（`halfScreenSize()` 或高度 +1）不写、最大化/全屏写最大化前还原尺寸；窗管关闭（`WM_DELETE_WINDOW`/Alt+F4）与自绘关闭按钮都落盘。Xvfb 实测 1200x700 恢复、拖动到 1300x800 保存、半屏/半屏+1 不保存、960x1078 保存、maximum/fullscreen/splitscreen 启动关闭后尺寸不变、最大化/全屏关闭写还原尺寸 |
 | 1.4 | 多窗口管理、新窗口偏移 | `windowsmanager.cpp` | `src/app.rs` `open_new_window` | 🟡 | |
 | 1.5 | DBus 单实例、参数转发、服务接口 | `src/main/dbusmanager.cpp`、`service.cpp`、`terminalapplication.cpp` | `src/single_instance.rs`、`src/main.rs` | ✅ | T25：zbus 5.19（Cargo.lock 已有依赖）在 session bus 注册 `com.deepin.terminal.reborn`（对象 `/window`，接口同名，方法 `entry(as)`）；`DoNotQueue` 注册，`NameTaken`/非 PrimaryOwner 均按“已有实例”处理（同原版 `initDBus` 返回 false）；后台线程接收参数→在原进程新开窗口并激活，并回 method return。首实例照常开窗；后续进程转发原始启动参数后退出（NoBlock 语义，实测 5 个并发实例全部到达）。隔离 session bus + Xvfb 实测：服务名归属、`gdbus` 直调 `entry` 返回 `()` 并开窗、次实例约 0.3s 退出、转发窗口显示 `echo` 输出、`-w /tmp` 生效（pwd 标记=/tmp）、bus 不可用退出 0 且不开窗、`--help`/`-v`/非法 `-m` 不转发。单测覆盖百分号解码与参数规范化 |
-| 1.6 | 雷神（quake）窗口 | `mainwindow.cpp`、`termwidgetpage.cpp` `slotQuake*` | — | ⬜ | M7 |
+| 1.6 | 雷神（quake）窗口 | `mainwindow.cpp` `QuakeWindow`、`windowsmanager.cpp` `runQuakeWindow/quakeWindowShowOrHide`、`termwidgetpage.cpp` `slotQuake*` | `src/quake.rs`、`src/main.rs`、`src/app.rs`、`src/config.rs` | ✅ | T27：`QuakeState` 进程内单例——首次 `-q` 创建，再次 `-q`（含 Alt+F2 经系统快捷键再启动并 DBus 转发）按原版切换：可见且激活→隐藏、可见未激活→激活、隐藏→显示；`advanced.window.auto_hide_raytheon_window` 开启时失去焦点自动隐藏。几何对齐 `QuakeWindow::initWindowAttribute`：宽度取位于 (0,0) 的屏幕宽度、位置 (0,0)、高默认主屏 1/3，读写 `wininfo-config.conf [General] quake_window_height`（保留其它键），钳制到 `[(300-50)/2+60=185, 主屏*2/3]`；窗口映射后经 X11 改写 `WM_NORMAL_HINTS`，固定宽度并限制最小/最大高度，拖拽越界由窗管钳制；`_NET_WM_STATE_ABOVE` 置顶（Qt `WindowStaysOnTopHint`）、方角、无系统标题栏、禁止移动、禁止最大化/全屏、禁止标签拖出。高度在隐藏/关闭时保存。补齐原版 `WindowsManager::onMainwindowClosed`：普通窗与雷神窗都释放后才退出进程（窗管 Alt+F4 与自绘关闭按钮一致，隐藏的雷神窗也算存在）。Xvfb+kwin 实测：1600×300 @ (0,0)+ABOVE；高度 400 隐藏后重启恢复；转发 `-q` 使 Iconic↔Normal 且保持原点/尺寸；自动隐藏开/关；配置 1000→600、100→185、非法→300；拖拽 800→600、100→185、宽 1000→1600；标签新建与右键菜单可用；单窗/双窗/雷神+普通/隐藏雷神四种关闭序列正确。单测 `quake_height_defaults_and_clamps`、`quake_min_height_matches_original_formula`、`quake_height_roundtrip_and_preserves_normal_geometry` |
 | 1.7 | `dsg-terminal-exec://` 协议 | `terminalapplication.cpp` | `src/single_instance.rs`、`src/cli.rs` | ✅ | T25：协议参数百分号解码（`QUrl::fromPercentEncoding` 语义，非法 `%` 原样保留、UTF-8 多字节），追加 `-e <decoded>` 用于首启与转发；未显式 `-w`/`--work-directory` 时补 `-w 当前目录`（原版精确 token 判断，`--work-directory=/x` 仍补）。同步补齐 `-e` 首参 `parseNestedQString`（引号内整体、存在的文件不拆、其余按空白拆分）。隔离 bus 实测 `dsg-terminal-exec://sh%20-c%20%22echo%20url-ok%3E%24HOME%2Furl-marker%22` 成功执行并落盘 |
 
 ## 二、标签页 / 工作区 / 分屏
@@ -89,7 +89,7 @@
 ## 已知重点差异（按优先级）
 
 1. **配置兼容（M2 已解决，保留历史）**：原移植曾有 `ConfigStore` 只识别斜杠段、`server-config.conf` 写成 TOML、自定义主题读 `custom-theme.conf` 三处问题；M2 已改为 DSettings 点号段/斜杠段双读、`server-config.conf` 原版 INI 分组、`customTheme.colorscheme` + `expand_theme` 路径，并有原版 fixtures 往返测试（T22/T23/T24 的 `command-config.conf`/`server-config.conf` 兼容延续该结论）。
-2. **CLI 边角差异（T26）**：`-q/--quake-mode` 已解析，但雷神窗口在 T27 接入前仍按普通窗口启动（临时差异）。原版 `parseExecutePara` 只认精确 token `-e`/`--execute`，因此 `-efoo`、`-e=foo`、`--execute=foo`、`-qe echo` 会误把全部参数当命令（甚至试图执行程序自身）；本移植按 Qt 解析出的值作为命令，不复制该缺陷。
+2. **CLI 边角差异（T26）**：原版 `parseExecutePara` 只认精确 token `-e`/`--execute`，因此 `-efoo`、`-e=foo`、`--execute=foo`、`-qe echo` 会误把全部参数当命令（甚至试图执行程序自身）；本移植按 Qt 解析出的值作为命令，不复制该缺陷。
 3. **多窗口偏移（T25 观察）**：新建/DBus 转发窗口都用固定 48px 偏移，同一进程连续打开多个窗口会落在同一位置；原版把新窗口交给窗管 placement。有窗管时窗管可能自动错开，纯 Xvfb（无窗管）下完全重叠。
 4. **编码切换与 sz/rz 上传下载（M7）**：右键菜单入口已按原版对齐（T14），编码面板、上传/下载的实际功能尚未实现（点击给出“尚未实现”提示）。
 5. **主题（T21 已知差异）**
@@ -108,6 +108,12 @@
    - 添加/编辑对话框是窗口内叠层（原版独立 QDialog 窗口）；重名告警、快捷键冲突提示同样用自绘 DDialog 卡片，告警气泡为近似 `DAlertControl`（无淡出动画）。
    - 原版添加成功后若“添加命令”按钮有焦点会把焦点还给按钮（鼠标点击默认取得焦点）；本移植统一把焦点还给列表条目。
    - 快捷键录制依赖 `KeySequenceEdit`：X11/GPUI 不产生 `Num*` 名称，小键盘拒绝只在配置/校验层生效（同 4.5）；命令快捷键匹配复用 `keys::matches_shortcut`，与设置快捷键同一套归一规则。
+8. **雷神窗口（T27 已知差异）**
+   - 隐藏用 `minimize_window()` 近似 Qt `hide()`：窗口仍留在任务栏/窗口列表（原版隐藏后不占任务栏），也没有原版自上而下/自下而上的高度动画（`quake_animation_duration` 设置项暂不驱动雷神动画）。
+   - 失焦自动隐藏用 250ms 轮询窗口激活态，原版监听应用 `focusChanged` 信号即时触发；最多约 250ms 延迟。
+   - 未实现多虚拟桌面记忆/切换：原版用 `m_desktopMap` 记录各桌面显隐，并通过 KDE DBus 切到雷神窗所在桌面。
+   - 原版 `switchEnableResize` 按鼠标位置决定当次显示是否允许拉伸（不允许时 `setFixedHeight`）；本移植始终可拖高度，但用 `WM_NORMAL_HINTS` 固定宽度并限制 `[185, 主屏*2/3]`，未复刻按鼠标位置临时禁拖。
+   - 雷神窗很矮时（最小 185px），设置/远程管理/自定义命令等窗口内叠层对话框沿用原版独立 QDialog 的固定尺寸，会被窗口裁切；原版是独立窗口不受雷神窗高度限制。右键菜单已改为在视口内滚动作为折中（原版 QMenu 是屏幕级弹窗）。
 
 ## 维护方式
 
