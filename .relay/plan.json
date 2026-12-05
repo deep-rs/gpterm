@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T14:27:35+08:00",
+  "updated": "2026-12-05T14:30:35+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -56,7 +56,7 @@
       "id": "M7",
       "title": "系统集成与扩展功能对齐",
       "acceptance": "DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。",
-      "status": "todo"
+      "status": "active"
     },
     {
       "id": "M8",

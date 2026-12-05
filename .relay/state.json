@@ -2,13 +2,13 @@
   "version": 1,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-05T14:26:48+08:00",
+  "updated": "2026-12-05T14:30:35+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
   "auto_relay_delay": 2,
   "pending_auto_relay": false,
-  "current_milestone": "M6",
+  "current_milestone": "M7",
   "sessions": [
     {
       "n": 1,

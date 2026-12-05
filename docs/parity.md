@@ -88,10 +88,7 @@
 
 ## 已知重点差异（按优先级）
 
-1. **配置兼容（M2，阻塞用户迁移）**
-   - `ConfigStore` 只识别 `[group/key]` 斜杠段，读不到原版 DSettings 点号段；
-   - `server-config.conf` 被写成 TOML，原版是 INI 分组 `user@host@port`；
-   - 自定义主题读 `custom-theme.conf`，原版是 `customTheme.colorscheme` 且 `expand_theme` 存路径。
+1. **配置兼容（M2 已解决，保留历史）**：原移植曾有 `ConfigStore` 只识别斜杠段、`server-config.conf` 写成 TOML、自定义主题读 `custom-theme.conf` 三处问题；M2 已改为 DSettings 点号段/斜杠段双读、`server-config.conf` 原版 INI 分组、`customTheme.colorscheme` + `expand_theme` 路径，并有原版 fixtures 往返测试（T22/T23/T24 的 `command-config.conf`/`server-config.conf` 兼容延续该结论）。
 2. **CLI 选项缺失（M7）**：`-q/--quake-mode` 尚未解析（T18 已接入 `-m/--window-mode`）；`-e/-C/--keep-open` 已在 T10 接入（`-e` 隐含 keep-open，与原版一致）。
 3. **DBus/单实例（M7）**：当前多进程各自为政，无法把参数转发给已运行实例。
 4. **编码切换与 sz/rz 上传下载（M7）**：右键菜单入口已按原版对齐（T14），编码面板、上传/下载的实际功能尚未实现（点击给出“尚未实现”提示）。
