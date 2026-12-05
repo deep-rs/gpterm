@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T17:22:28+08:00",
+  "updated": "2026-12-05T17:36:51+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -974,7 +974,7 @@
       "id": "T31",
       "title": "全量 parity 回归与关键界面截图对照",
       "milestone": "M8",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T30"
       ],

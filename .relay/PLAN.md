@@ -39,7 +39,7 @@
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
 - [x] T30 构建 6.6.0 deb 并完成安装冒烟
-- [ ] T31 全量 parity 回归与关键界面截图对照
+- [x] T31 全量 parity 回归与关键界面截图对照
 - [ ] T32 中英 i18n 接入，去除硬编码文案
 - [ ] T33 收尾：清理警告、更新文档与最终交接
 

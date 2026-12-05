@@ -23,7 +23,7 @@ use gpui_kit::{
     App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     Font, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, SharedString, ShapedLine, Styled, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, font, hsla, px, size,
+    UnderlineStyle, Window, canvas, deferred, div, fill, font, hsla, px, size,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use regex::Regex;
@@ -3036,7 +3036,7 @@ impl Render for Terminal {
                         cx.stop_propagation();
                     })),
             );
-            root = root.child(
+            root = root.child(deferred(
                 div()
                     .absolute()
                     .left(px(x))
@@ -3051,7 +3051,7 @@ impl Render for Terminal {
                         px(menu_max_height),
                         cx,
                     )),
-            );
+            ));
         }
 
         root.on_key_down(cx.listener(Self::handle_key))
