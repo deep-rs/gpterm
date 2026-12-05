@@ -533,6 +533,9 @@ pub struct ServerEntry {
     pub encoding: String,
     pub backspace: String,
     pub delete: String,
+    /// 密码只保留在内存里：原版也不把密码写进 `server-config.conf`
+    /// （由 DBus Secret Service 保存），写回时必须丢弃。
+    pub password: String,
 }
 
 impl Default for ServerEntry {
@@ -547,8 +550,11 @@ impl Default for ServerEntry {
             command: String::new(),
             path: String::new(),
             encoding: "UTF-8".to_string(),
-            backspace: "0".to_string(),
-            delete: "0".to_string(),
+            // 原版对话框两个下拉的初始项：退格 ascii-del、删除 escape-sequence
+            // （服务器条目缺省这些键时取下拉第 0 项）。
+            backspace: "ascii-del".to_string(),
+            delete: "escape-sequence".to_string(),
+            password: String::new(),
         }
     }
 }
@@ -600,6 +606,8 @@ impl ServerConfig {
                     "Backspace" => entry.backspace = value,
                     "Del" => entry.delete = value,
                     "PrivateKey" => entry.private_key = value,
+                    // 旧版配置里可能还有明文密码：读入内存，写回时丢弃。
+                    "Password" => entry.password = value,
                     _ => {}
                 }
             }
@@ -614,14 +622,11 @@ impl ServerConfig {
         }
     }
 
-    /// 增删改服务器时由 T23 调用；当前管理面板只读，先保留写回实现。
-    #[allow(dead_code)]
+    /// 保存到原版 `server-config.conf`；密码不落盘（原版由 Secret Service 保存）。
     pub fn save(&self) {
         Self::save_to(self, &Self::path());
     }
 
-    /// 同上（T23 增删改服务器）。
-    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) {
         let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for server in &self.servers {
@@ -645,6 +650,103 @@ impl ServerConfig {
             sections.insert(group, entries);
         }
         write_ini_sections(path, &sections);
+    }
+
+    /// 按服务器名查找（原版 `ServerConfigManager::getServerConfig(key)`）。
+    pub fn find(&self, name: &str) -> Option<&ServerEntry> {
+        self.servers.iter().find(|server| server.name == name)
+    }
+
+    pub fn find_index(&self, name: &str) -> Option<usize> {
+        self.servers.iter().position(|server| server.name == name)
+    }
+
+    /// 原版 `saveServerConfig`：追加服务器并登记分组。
+    pub fn add(&mut self, entry: ServerEntry) {
+        if !entry.group.is_empty() {
+            self.upsert_group(&entry.group);
+        }
+        self.servers.push(entry);
+    }
+
+    /// 原版 `modifyServerConfig`（del + save）：按旧名替换，并同步分组集合。
+    pub fn update(&mut self, old_name: &str, entry: ServerEntry) {
+        let Some(index) = self.find_index(old_name) else {
+            self.add(entry);
+            return;
+        };
+        let old_group = self.servers[index].group.clone();
+        if !entry.group.is_empty() {
+            self.upsert_group(&entry.group);
+        }
+        self.servers[index] = entry;
+        self.prune_group(&old_group);
+    }
+
+    /// 原版 `delServerConfig`：移除服务器；组内最后一个服务器删除后组消失。
+    pub fn remove(&mut self, name: &str) {
+        let Some(index) = self.find_index(name) else {
+            return;
+        };
+        let group = self.servers[index].group.clone();
+        self.servers.remove(index);
+        self.prune_group(&group);
+    }
+
+    /// 组内服务器数（原版 `getServerCount`）。
+    pub fn group_server_count(&self, group: &str) -> usize {
+        self.servers
+            .iter()
+            .filter(|server| server.group == group)
+            .count()
+    }
+
+    /// 分组对话框保存：`old_group` 页里勾选的服务器改到 `new_group`，
+    /// 未勾选的旧成员退回未分组。原版 GroupConfigOptDlg 只列出
+    /// 被编辑组（新建时为未分组）的服务器，其它组不受影响。
+    pub fn set_group_membership(&mut self, old_group: &str, new_group: &str, checked: &[String]) {
+        for server in &mut self.servers {
+            if checked.iter().any(|name| name == &server.name) {
+                server.group = new_group.to_string();
+            } else if server.group == old_group {
+                server.group.clear();
+            }
+        }
+        self.rebuild_groups();
+        if !new_group.is_empty() && self.group_server_count(new_group) > 0 {
+            self.upsert_group(new_group);
+        }
+    }
+
+    fn upsert_group(&mut self, group: &str) {
+        if !self.groups.iter().any(|name| name == group) {
+            self.groups.push(group.to_string());
+            self.groups.sort();
+        }
+    }
+
+    fn prune_group(&mut self, group: &str) {
+        if group.is_empty() {
+            return;
+        }
+        if self.group_server_count(group) == 0 {
+            self.groups.retain(|name| name != group);
+        }
+    }
+
+    fn rebuild_groups(&mut self) {
+        let mut groups: BTreeSet<String> = self
+            .groups
+            .iter()
+            .filter(|group| self.group_server_count(group) > 0)
+            .cloned()
+            .collect();
+        for server in &self.servers {
+            if !server.group.is_empty() {
+                groups.insert(server.group.clone());
+            }
+        }
+        self.groups = groups.into_iter().collect();
     }
 }
 
@@ -758,9 +860,7 @@ pub(crate) fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String
     sections
 }
 
-/// 原版 INI 写回（server-config/command-config）；管理面板增删改在 T23/T24 接入前
-/// 仅由 `save_to` 使用，构建期先按未调用处理。
-#[allow(dead_code)]
+/// 原版 INI 写回（server-config/command-config）。
 fn write_ini_sections(path: &Path, sections: &BTreeMap<String, Vec<(String, String)>>) {
     // 自定义命令/远程管理用原版 SettingIO 的 `key = value` 风格。
     let _ = write_ini_sections_with(path, sections, " = ");
@@ -1243,6 +1343,85 @@ mod server_config_tests {
         assert_eq!(config.servers[0].address, "legacy.example.com");
         assert_eq!(config.servers[0].port, 2200);
         assert_eq!(config.servers[0].name, "", "旧格式没有服务器名字段");
+    }
+
+    #[test]
+    fn server_password_read_but_never_written() {
+        let path = scratch("server-password.conf");
+        fs::write(
+            &path,
+            "[root@pw.example.com@22@旧密码机]\nuserName = root\nPassword = secret\n",
+        )
+        .expect("写入样本");
+
+        let config = ServerConfig::load_from(&path);
+        assert_eq!(config.servers[0].password, "secret", "旧配置明文密码可读入内存");
+
+        let out = scratch("server-password-out.conf");
+        config.save_to(&out);
+        let text = fs::read_to_string(&out).expect("读取写回文件");
+        assert!(
+            !text.to_lowercase().contains("password"),
+            "密码绝不能写回 server-config.conf"
+        );
+        assert!(ServerConfig::load_from(&out).servers[0].password.is_empty());
+    }
+
+    #[test]
+    fn server_config_crud_keeps_groups_in_sync() {
+        let mut config = ServerConfig::default();
+        let mut entry = ServerEntry {
+            name: "a".to_string(),
+            user: "root".to_string(),
+            address: "a.example.com".to_string(),
+            group: "g1".to_string(),
+            ..ServerEntry::default()
+        };
+        config.add(entry.clone());
+        assert_eq!(config.groups, ["g1"]);
+
+        entry.name = "b".to_string();
+        entry.address = "b.example.com".to_string();
+        config.add(entry.clone());
+        assert_eq!(config.group_server_count("g1"), 2);
+
+        // 改名 + 换组：旧组没有成员后消失，新组出现。
+        let mut moved = entry.clone();
+        moved.name = "b2".to_string();
+        moved.group = "g2".to_string();
+        config.update("b", moved);
+        assert!(config.find("b").is_none());
+        assert_eq!(config.find("b2").map(|s| s.group.as_str()), Some("g2"));
+        assert_eq!(config.groups, ["g1", "g2"]);
+
+        config.remove("a");
+        assert_eq!(config.groups, ["g2"], "组内最后一个服务器删除后组消失");
+        config.remove("b2");
+        assert!(config.groups.is_empty());
+    }
+
+    #[test]
+    fn group_membership_moves_checked_and_ungroups_unchecked() {
+        let mut config = ServerConfig::default();
+        for (name, group) in [("a", "old"), ("b", "old"), ("c", ""), ("d", "")] {
+            config.add(ServerEntry {
+                name: name.to_string(),
+                user: "root".to_string(),
+                address: format!("{name}.example.com"),
+                group: group.to_string(),
+                ..ServerEntry::default()
+            });
+        }
+        assert_eq!(config.groups, ["old"]);
+
+        // 编辑组 old → new：勾选 a/c，未勾选的旧成员 b 退回未分组；d 本来就没组。
+        config.set_group_membership("old", "new", &["a".to_string(), "c".to_string()]);
+        assert_eq!(config.find("a").unwrap().group, "new");
+        assert_eq!(config.find("c").unwrap().group, "new");
+        assert_eq!(config.find("b").unwrap().group, "", "未勾选旧成员退回未分组");
+        assert_eq!(config.find("d").unwrap().group, "");
+        assert_eq!(config.groups, ["new"], "旧组没有成员后消失");
+        assert_eq!(config.group_server_count("new"), 2);
     }
 
     #[test]

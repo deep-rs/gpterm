@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M6
-- 下一步精确动作：T22 已完成（右侧 260px 滑出面板框架 + 远程/自定义命令管理页与搜索结果页 + PageSearchBar 浮动查找栏；`src/plugins.rs` 承载条目模型/匹配/排序/度量，`docs/parity.md` 5.1/5.5/5.7 已更新）。下一步 **M6/T23 远程管理 1:1（分组/搜索/增删改/认证字段/连接命令）**：补 `ServerConfigOptDlg`/`GroupConfigOptDlg` 等价编辑对话框、条目悬停编辑/删除按钮与分组页、`添加服务器/添加分组` 动作，以及 ssh 连接命令拼装/密码注入；面板条目点击与键盘上下/Enter 导航一并接上。之后 T24 自定义命令面板（增删改/执行）。
+- 下一步精确动作：T23 已完成（远程管理 1:1：服务器/分组对话框、分组页与组内搜索、删除确认、键盘导航、ssh 连接命令/密码注入；`docs/parity.md` 5.1/5.2/5.3 已更新，已知差异见第 6 条）。下一步 **M6/T24 自定义命令 1:1（分组/搜索/增删改/执行目标）**：按 `customcommandoptdlg.cpp` 复刻命令名/命令/快捷键对话框（快捷键冲突提示复用 T20 校验）、条目执行命令（当前终端 cwd、换行发送）、删除确认与搜索页执行；复用 T23 的面板/叠层与 `EditableComboBox`。之后 M6 收口。
 - M5 遗留差异（不阻塞 M6）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M6）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
@@ -38,7 +38,7 @@
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
 - [x] T22 右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）
-- [ ] T23 远程管理 1:1：分组/搜索/增删改/认证字段/连接命令
+- [x] T23 远程管理 1:1：分组/搜索/增删改/认证字段/连接命令
 - [ ] T24 自定义命令 1:1：分组/搜索/增删改/执行目标
 
 ## 决策与死路（追加式）
@@ -61,6 +61,8 @@
 - 2026-12-05 M5/T21 完成（dtk-gpui `2b92816` + 本仓 `d13eceb`，M5 关闭，手工 Xvfb 验收）：主题系统对齐——`src/theme.rs` 重写：10 套内置（Theme1–10，Elementary…One light）+ 9 套动态配色（BlackOnRandomLight…Ubuntu）+ 自定义主题；`menu_items` 按原版 `addThemeMenuItems` 顺序生成（浅色/深色/跟随系统 → 分隔线 → 内置 → 动态 → 自定义），勾选态按原版 `checkThemeItem`。选择写回 `basic.interface.theme`（仅 Light/Dark）与 `expand_theme`（内置名/动态名/`customTheme.colorscheme` 绝对路径），并写 DTK DConfig `org.deepin.terminal/org.deepin.dtk.preference/themeType`（0 跟随/1 浅/2 深）；跟随系统读 `org.deepin.dde.appearance/Global_Theme` 解析明暗。**坑**：DConfig 应用 id 是 `org.deepin.terminal`（不是 deepin-terminal）；还原预览必须用 `committed_scheme()`（跟随系统按系统色型解析），否则还原成错误色型；Esc 必须在 `capture_key_down` 处理（终端冒泡阶段消费 Escape）；菜单每次打开用唯一 id 重置滚动/悬停状态。dtk-gpui `TitlebarMenu` 新增 `on_hover_leaf`、`anchor_y`（子菜单纵向翻转）、`max_height`（滚动兜底）。自定义主题对话框对齐 `CustomThemeSettingDialog`（459×378、439×113 预览、浅/深 RadioButton、前景/背景/PS1/PS2 四色 + 6×8 调色板），确定写 `customTheme.colorscheme` 并即时切换、重启保持。102 项单测（+7）/ dtk-gpui 全过 / `check.sh`；Xvfb+kwin 截图 00–42 实测主题提交/勾选/悬停预览与还原/子菜单翻转滚动/自定义编辑保存/重启/Esc 两级关闭/跟随系统。已知差异：动态配色 9 套按社区版始终显示（原版专业版隐藏）；取色用固定色板（无任意 RGB/HSV）；跟随系统不监听系统色型实时变化；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）。
 
 - 2026-12-05 M6/T22 完成（手工 Xvfb 验收，改动待提交）：右侧插件面板与查找栏框架——`src/plugins.rs` 固化 RightPanel/CommonPanel/ListView/PageSearchBar 的度量与纯逻辑（面板 260、250ms/300ms OutQuad、项 220×60/52、图标 44、标签 40、文本 138、查找栏 382×62、6px 阴影边距/7px 内边距/10 间距、搜索匹配与 comparator 排序）；`src/app.rs` 用 `PluginPanel{kind,page,prev_page,seq}` + `with_animation` 实现滑入/滑出与页内左右转场，管理页/搜索结果页/空态、面板搜索框（仅 Enter）、返回键（track_focus + Highlight 描边）、浮动 PageSearchBar（透明 body + 阴影、DAlertControl 告警底色、Enter/Shift+Enter、Esc/终端左键/右键/打开插件收起、与面板互斥）。**坑 1**：gpui 只有 `id` 不会生成 hitbox，面板/查找栏本体必须 `.occlude()`，否则点击穿透到终端触发 `leftMouseClick` 收起面板。**坑 2**：查找快捷键键名是 `terminal/find`（不是 advanced/find）；焦点在面板/查找栏时在 root capture 层补响应查找/自定义命令/远程管理快捷键（原版 QShortcut 窗口级语义）。`Terminal::find_next` 改为返回命中 bool 供告警态，`TerminalAction::LeftClicked` 由左键按下发出。`docs/parity.md` 五、拆出 5.1/5.5/5.7；已知差异：条目点击（连接/执行）、悬停编辑/删除按钮、底部添加按钮动作与列表键盘导航留 T23/T24。
+
+- 2026-12-05 M6/T23 完成（手工 Xvfb 边界验收，改动待提交）：远程管理 1:1——服务器对话框（459 宽、392/630/670 高按视口夹取可滚、校验顺序：空名→未 trim 长度>32→空地址→端口 0..65535→空用户→重名 DDialog、告警气泡挂字段、证书平台文件框、密码眼睛、高级 EditableComboBox/编码/退格/删除、编辑+高级删除红链）、分组对话框（380 宽、组名空/>30 告警、整行/复选框切换、勾选改新组未勾旧成员退组）、分组页组内搜索、条目悬停铅笔/垃圾桶与 Right→铅笔焦点→Enter 编辑、删除服务器/分组确认、返回键 Enter/Space/Left、返回主列表把焦点还给原分组条目。**坑 1**：`ServerConfigOptDlg` 等在原版是独立 QDialog，Esc 由 QDialog 关闭——本移植在 root capture 补 Esc（重名告警先关）。**坑 2**：裸 `div()` 包两层 absolute 弹窗会以 0 高为锚点整体偏移，叠层容器必须自己 absolute+size_full。**坑 3**：`on_click` 需要 stateful（`.id()`）。**坑 4**：xdotool 的 move+click 同帧时 GPUI 可能还没处理移动，脚本必须 move 后 sleep 再 click（否则“按钮点不动”是假象）。**坑 5**：分组对话框整行点击需给复选框容器 on_click stop_propagation，否则双触发。连接链路：Ctrl+U→100ms→`expect -f /tmp/terminal-<rand> ... 'NoPrivateKeyPath' ''`→100ms 判 /proc comm=expect→设远程 title/erase/编码；密码不进 argv，1s 内嗅探提示符注入（空密码不处理）。已知差异见 parity 第 6 条（端口文本域、密码内存-only/PTY 注入、平台文件框、窗口内叠层、自绘告警、Lucide 删除图标）。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`

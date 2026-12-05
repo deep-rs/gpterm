@@ -95,6 +95,36 @@ pub fn panel_item_icon(name: &'static str, dark: bool, size: f32, window: &Windo
     }
 }
 
+/// 插件面板条目的 20px 功能键图标（原版 `dt_edit` / `dt_arrow_right` /
+/// `edit-delete`）。删除键用 Lucide `trash-2`（ISC）换成明暗两套硬编码描边色：
+/// 本机 bloom 主题把 `edit-delete` 画成一条横线，不能作为可用删除图标。
+pub fn panel_action_icon(name: &'static str, dark: bool, size: f32, window: &Window) -> AnyElement {
+    const EDIT_LIGHT: &[u8] =
+        include_bytes!("../assets/icons/builtin/light/icons/dt_edit_20px.svg");
+    const EDIT_DARK: &[u8] =
+        include_bytes!("../assets/icons/builtin/dark/icons/dt_edit_20px.svg");
+    const ARROW_LIGHT: &[u8] =
+        include_bytes!("../assets/icons/builtin/light/icons/dt_arrow_right_20px.svg");
+    const ARROW_DARK: &[u8] =
+        include_bytes!("../assets/icons/builtin/dark/icons/dt_arrow_right_20px.svg");
+    const DELETE_LIGHT: &[u8] =
+        include_bytes!("../assets/icons/builtin/light/icons/edit-delete_20px.svg");
+    const DELETE_DARK: &[u8] =
+        include_bytes!("../assets/icons/builtin/dark/icons/edit-delete_20px.svg");
+    let (bytes, seed) = match (name, dark) {
+        ("dt_arrow_right", true) => (ARROW_DARK, 16),
+        ("dt_arrow_right", false) => (ARROW_LIGHT, 17),
+        ("edit-delete", true) => (DELETE_DARK, 22),
+        ("edit-delete", false) => (DELETE_LIGHT, 23),
+        (_, true) => (EDIT_DARK, 18),
+        (_, false) => (EDIT_LIGHT, 19),
+    };
+    match rasterize_svg_cached(bytes, size, window, seed) {
+        Some(image) => img(image).w(px(size)).h(px(size)).into_any_element(),
+        None => gpui_kit::div().w(px(size)).h(px(size)).into_any_element(),
+    }
+}
+
 /// 插件面板空态插图（原版 `:/other/command.svg` / `:/other/server_group.svg`，88×88）。
 pub fn panel_empty_icon(commands: bool, window: &Window) -> AnyElement {
     const COMMAND: &[u8] = include_bytes!("../assets/other/command.svg");

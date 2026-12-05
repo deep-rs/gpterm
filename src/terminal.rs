@@ -606,6 +606,27 @@ fn char_eq_fold(a: char, b: char) -> bool {
     a == b || a.to_lowercase().eq(b.to_lowercase())
 }
 
+/// 原版 `TermWidget::setBackspaceMode/setDeleteMode` 的选项 → 字节序列。
+/// `tty` 为 `getErase()`（termios VERASE）；取值顺序与 `termwidget.cpp` 一致。
+fn resolve_erase_sequence(mode: &str, tty_erase: Option<u8>, backspace: bool) -> Vec<u8> {
+    match mode {
+        "control-h" => vec![0x08],
+        "ascii-del" => vec![0x7f],
+        "auto" if backspace => vec![tty_erase.unwrap_or(0x08)],
+        "auto" => b"\x1b[3~".to_vec(),
+        "tty" => vec![tty_erase.unwrap_or(if backspace { 0x08 } else { 0x7f })],
+        "escape-sequence" => b"\x1b[3~".to_vec(),
+        _ => {
+            // 未知值退回 TermWidget 的默认：退格 ascii-del、删除 escape-sequence。
+            if backspace {
+                vec![0x7f]
+            } else {
+                b"\x1b[3~".to_vec()
+            }
+        }
+    }
+}
+
 /// 一行可搜索文本：`(字符, 网格列)`。跳过宽字符占位单元（原版解码器按
 /// 字符宽度推进），并裁掉行尾空白（`PlainTextDecoder` 默认不保留尾随空白）。
 fn line_search_cells<T>(term: &Term<T>, line: Line, cols: usize) -> Vec<(char, usize)> {
@@ -870,6 +891,18 @@ pub struct Terminal {
     menu_context: Rc<std::cell::Cell<MenuContext>>,
     /// 远程管理面板发起的会话（原版 `isConnectRemote()`）。
     remote: bool,
+    /// 远程标签标题参数（原版 `m_remoteTabArgs`）：用户名与主机名。
+    remote_tab_args: Option<(String, String)>,
+    /// 原版 `inputRemotePassword`：等待 ssh 提示符后把密码写入 pty。
+    remote_password: Option<String>,
+    remote_password_ready: bool,
+    remote_main_pid: Option<i32>,
+    /// 原版 `setBackspaceMode`/`setDeleteMode` 解析出的字节序列。
+    backspace_seq: Vec<u8>,
+    delete_seq: Vec<u8>,
+    /// 原版 `setRemoteEncode` 记录的远程编码名（T28 接入解码器后用于
+    /// 切换 UTF-8/GBK 等；T23 只保存并随会话生命周期保留）。
+    remote_encoding: String,
     /// 原版 `initTabTitle` 的全局会话编号（`%#`）：每个终端创建时自增。
     pub session_number: u32,
     /// 标签重命名后的本终端格式（原版 `renameTabFormat` 的 `isGlobal=false`）。
@@ -1041,6 +1074,15 @@ impl Terminal {
             context_menu_seq: 0,
             menu_context: Rc::new(std::cell::Cell::new(MenuContext::default())),
             remote,
+            remote_tab_args: None,
+            remote_password: None,
+            remote_password_ready: false,
+            remote_main_pid: None,
+            // 原版 TermWidget 默认 m_backspaceMode=Ascii_Delete、
+            // m_deleteMode=Escape_Sequeue（termwidget.h）。
+            backspace_seq: vec![0x7f],
+            delete_seq: b"\x1b[3~".to_vec(),
+            remote_encoding: String::new(),
             session_number: next_session_number(),
             custom_tab_title_format: None,
             custom_remote_tab_title_format: None,
@@ -1402,6 +1444,145 @@ impl Terminal {
         self.remote
     }
 
+    /// 原版 `setIsConnectRemote(true)` + `modifyRemoteTabTitle(config)`：
+    /// 连接成功后标记为远程会话，标签标题的 `%u/%U/%h` 改用服务器信息。
+    pub fn set_remote_server(&mut self, user: &str, host: &str, cx: &mut Context<Self>) {
+        self.remote = true;
+        self.remote_tab_args = Some((user.to_string(), host.to_string()));
+        cx.notify();
+    }
+
+    /// 原版 `isInRemoteServer`：前台进程的 comm 是 `expect` 即视为已连接
+    /// （连接失败/退出后前台回到 shell）。
+    pub fn is_in_remote_server(&self) -> bool {
+        self.foreground_pid()
+            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+            .is_some_and(|comm| comm.trim() == "expect")
+    }
+
+    /// 原版 `inputRemotePassword`：前台进程变为 expect 后，在 1s 内轮询
+    /// 终端输出；出现 password/passphrase 提示时写入密码一次，出现
+    /// `yes/no` 时自动回车 yes。超时后放弃（用户可手动输入）。
+    pub fn input_remote_password(&mut self, password: String, cx: &mut Context<Self>) {
+        self.remote_main_pid = self.foreground_pid();
+        self.remote_password = Some(password);
+        self.remote_password_ready = true;
+        cx.spawn(async move |weak, cx| {
+            for _ in 0..20 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                let done = match weak.update(cx, |this, cx| this.poll_remote_prompt(cx)) {
+                    Ok(done) => done,
+                    Err(_) => return,
+                };
+                if done {
+                    break;
+                }
+            }
+            let _ = weak.update(cx, |this, _| {
+                this.remote_password = None;
+                this.remote_password_ready = false;
+            });
+        })
+        .detach();
+    }
+
+    /// 一次提示符轮询。返回 true 表示密码已发送（或确认远程进程已退出）。
+    fn poll_remote_prompt(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.remote_password_ready {
+            return true;
+        }
+        let Some(main_pid) = self.remote_main_pid else {
+            return true;
+        };
+        let Some(foreground) = self.foreground_pid() else {
+            return true;
+        };
+        if foreground == main_pid {
+            // 远程进程已退出（例如连接刚开始就被 Ctrl+C）。
+            return true;
+        }
+        let tail = self.recent_screen_text(8).to_lowercase();
+        // 原版 expect 脚本只在 `string length $password` 非空时才处理
+        // yes/no 与密码提示；密码为空时全部交给用户手动输入。
+        let has_password = self
+            .remote_password
+            .as_deref()
+            .is_some_and(|password| !password.is_empty());
+        if has_password && tail.contains("yes/no") {
+            self.write(b"yes\r");
+            return false;
+        }
+        if tail.contains("password:") || tail.contains("enter passphrase for key") {
+            if let Some(password) = self.remote_password.clone() {
+                if !password.is_empty() {
+                    self.write(password.as_bytes());
+                    self.write(b"\r");
+                }
+            }
+            self.remote_password = None;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// 最近 `lines` 行屏幕文本（跳过宽字符占位、裁掉行尾空白）。
+    fn recent_screen_text(&self, lines: i32) -> String {
+        let grid = self.term.grid();
+        let bottom = grid.bottommost_line().0;
+        let top = (bottom - lines + 1).max(grid.topmost_line().0);
+        let mut out = String::new();
+        for line in top..=bottom {
+            let cells = line_search_cells(&self.term, Line(line), self.cols);
+            out.extend(cells.iter().map(|(c, _)| *c));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// 原版 `sendText`：把文本直接写入 pty（连接命令/自定义命令使用）。
+    pub fn send_text(&mut self, text: &str) {
+        self.write(text.as_bytes());
+    }
+
+    /// 原版 `pressCtrlU`：清空当前输入行。
+    pub fn clear_input_line(&mut self) {
+        self.write(b"\x15");
+    }
+
+    /// 原版 `setBackspaceMode` / `setDeleteMode`。
+    pub fn apply_erase_modes(&mut self, backspace: &str, delete: &str) {
+        let tty = self.tty_erase_byte();
+        self.backspace_seq = resolve_erase_sequence(backspace, tty, true);
+        self.delete_seq = resolve_erase_sequence(delete, tty, false);
+    }
+
+    /// 原版 `setRemoteEncode`：记录服务器配置里的编码名。
+    pub fn set_remote_encoding(&mut self, encoding: &str) {
+        self.remote_encoding = encoding.to_string();
+    }
+
+    /// 当前远程编码（未连接远程时为空）。T28 的编码菜单读取它。
+    #[allow(dead_code)]
+    pub fn remote_encoding(&self) -> &str {
+        &self.remote_encoding
+    }
+
+    /// 从 pty 的 termios 读取 VERASE（原版 `getErase()`）。
+    fn tty_erase_byte(&self) -> Option<u8> {
+        let fd = self.master.as_raw_fd()?;
+        // SAFETY: fd 来自仍存活的 pty master；tcgetattr 只写入调用方提供的
+        // termios 结构，失败时返回 -1（不改内存）。
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+            return None;
+        }
+        let erase = termios.c_cc[libc::VERASE];
+        (erase != 0).then_some(erase)
+    }
+
     /// 原版 `QTermWidget::hasRunningProcess()`：前台进程组与 shell 不同，
     /// 即终端里还有命令在跑（关闭标签/窗口前的确认依据）。
     pub fn has_running_process(&self) -> bool {
@@ -1444,8 +1625,17 @@ impl Terminal {
             dir_short: titles::short_dir(&dir, &home),
             dir_long: titles::long_dir(&dir, &home),
             session: self.session_number,
-            user: whoami(),
-            host: hostname(),
+            // 远程会话的 %u/%U/%h 用服务器用户名/地址（原版 m_remoteTabArgs）。
+            user: self
+                .remote_tab_args
+                .as_ref()
+                .map(|(user, _)| user.clone())
+                .unwrap_or_else(whoami),
+            host: self
+                .remote_tab_args
+                .as_ref()
+                .map(|(_, host)| host.clone())
+                .unwrap_or_else(hostname),
             shell_title,
         }
     }
@@ -1899,6 +2089,24 @@ impl Terminal {
             alt: keystroke.modifiers.alt,
             meta: keystroke.modifiers.platform,
         };
+        // 远程服务器可配置退格/删除键序列（原版 setBackspaceMode/setDeleteMode，
+        // 连接成功后按 server-config 应用）。无修饰的这两个键走配置序列。
+        if !mods.control && !mods.shift && !mods.alt && !mods.meta {
+            let lower = keystroke.key.to_ascii_lowercase();
+            let sequence = match lower.as_str() {
+                "backspace" => Some(self.backspace_seq.clone()),
+                "delete" => Some(self.delete_seq.clone()),
+                _ => None,
+            };
+            if let Some(bytes) = sequence {
+                self.write(&bytes);
+                if self.settings.scroll_on_key {
+                    self.term.scroll_display(Scroll::Bottom);
+                    cx.notify();
+                }
+                return;
+            }
+        }
         let key = if let Some(ch) = keystroke.key_char.as_deref() {
             if !mods.control && !mods.meta {
                 ch.to_string()

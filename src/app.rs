@@ -20,11 +20,13 @@ use crate::window::{self, WindowMode};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
-    AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton,
-    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, PushButton, RadioButton, ScrollArea,
-    ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar, TabBarState, TabItem,
-    Titlebar, TitlebarMenu, TitlebarMenuItem, alert_background, default_window_buttons,
-    floating_box_shadow, line_edit, line_edit_height_for, search_edit,
+    AboutDialog, CheckBox, ComboBox, ComboBoxState, CommandLinkButton, Dialog, DialogButton,
+    EchoMode, EditableComboBox, EditableComboBoxState, IconButton, KeySequenceEdit,
+    KeySequenceEditState, KeySequenceEvent, PushButton, RadioButton, ScrollArea, ScrollAreaState,
+    SegmentedControl, SegmentedControlState, Slider, TabBar, TabBarState, TabItem, Titlebar,
+    TitlebarMenu, TitlebarMenuItem, alert_background, default_window_buttons,
+    file_chooser_edit, floating_box_shadow, line_edit, line_edit_height_for, password_edit,
+    search_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
@@ -35,7 +37,8 @@ use gpui_kit::{
     Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
 use gpui_kit::Focusable;
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -62,6 +65,60 @@ enum DialogKind {
         /// `CloseKind::OtherPanes` 是要保留的窗格）。
         pane: Option<usize>,
     },
+    /// 添加/编辑服务器（原版 `ServerConfigOptDlg`）。
+    ServerConfig(ServerDialog),
+    /// 添加/编辑分组（原版 `GroupConfigOptDlg`）。
+    GroupConfig(GroupDialog),
+    /// 删除服务器/取消服务器组确认（原版 `ListView::deleteItem` 的 DDialog）。
+    DeleteItem(DeleteItem),
+}
+
+/// `ServerConfigOptDlg` 的编辑态；字段实体在 [`ServerDialogInputs`]。
+#[derive(Clone)]
+struct ServerDialog {
+    /// 编辑模式下的旧服务器名；`None` = 添加。
+    editing: Option<String>,
+    /// 高级选项是否展开（行 6-12）。
+    advanced: bool,
+    /// 字段校验提示（原版 `DLineEdit::showAlertMessage`）。
+    error: Option<plugins::ServerFormError>,
+    /// 重名警告（原版 `Utils::showSameNameDialog`，单独一层 DDialog）。
+    duplicate_alert: bool,
+}
+
+/// `GroupConfigOptDlg` 的编辑态。
+#[derive(Clone)]
+struct GroupDialog {
+    /// 被编辑的旧分组名；空串 = 新建。
+    editing: String,
+    /// 勾选的服务器名（原版条目里的 DCheckBox）。
+    checked: BTreeSet<String>,
+    /// 分组名校验提示。
+    error: Option<&'static str>,
+}
+
+/// 删除确认目标（服务器或分组）。
+#[derive(Clone)]
+struct DeleteItem {
+    kind: ItemKind,
+    name: String,
+}
+
+/// 服务器对话框的全部输入实体（构造一次，反复打开时只改值）。
+struct ServerDialogInputs {
+    name: Entity<InputState>,
+    address: Entity<InputState>,
+    port: Entity<InputState>,
+    user: Entity<InputState>,
+    password: Entity<InputState>,
+    password_echo: Rc<Cell<EchoMode>>,
+    private_key: Entity<InputState>,
+    group: Entity<EditableComboBoxState>,
+    path: Entity<InputState>,
+    command: Entity<InputState>,
+    encoding: Entity<ComboBoxState>,
+    backspace: Entity<ComboBoxState>,
+    delete: Entity<ComboBoxState>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,8 +151,14 @@ struct PluginPanel {
     /// 页内切换：上一页 + 代次（`None` = 静止/动画结束）。
     prev_page: Option<PanelPage>,
     page_seq: usize,
-    /// 列表选中项（服务器连接/命令执行由 T23/T24 接入）。
+    /// 列表选中项（键盘导航）与悬停项（显隐编辑/删除按钮）。
     selected: Option<usize>,
+    hovered: Option<usize>,
+    /// 键盘 Right 后焦点落在服务器条目的功能键上（原版
+    /// `m_funcButton->setFocus()`）；此时 Enter/Space 打开编辑对话框。
+    func_focus: Option<usize>,
+    /// 页内返回栈（原版 `m_prevPanelStack`）：主列表 → 分组/搜索 → 组内搜索。
+    history: Vec<PanelPage>,
 }
 
 /// 自定义主题对话框的编辑态（原版 `CustomThemeSettingDialog` 的成员）。
@@ -564,6 +627,12 @@ pub struct MainWindow {
     /// 重命名对话框的两个格式输入（原版 TabRenameDlg 普通/远程两行）。
     rename_normal: Entity<InputState>,
     rename_remote: Entity<InputState>,
+    /// 服务器添加/编辑对话框的输入实体（原版 ServerConfigOptDlg）。
+    server_inputs: ServerDialogInputs,
+    /// 分组添加/编辑对话框的名称输入（原版 GroupConfigOptDlg）。
+    group_name_input: Entity<InputState>,
+    /// 面板列表的键盘焦点（Up/Down/Home/End/Enter/Right）。
+    panel_list_focus: FocusHandle,
     inputs: Inputs,
     servers: ServerConfig,
     commands: CommandConfig,
@@ -842,6 +911,26 @@ impl MainWindow {
         let panel_back_focus = cx.focus_handle();
         let rename_normal = cx.new(|cx| InputState::new(window, cx).placeholder("%n:%d"));
         let rename_remote = cx.new(|cx| InputState::new(window, cx).placeholder("%U%h"));
+        // 原版 ServerConfigOptDlg 的字段实体：对话框反复打开时只重置值/选中项。
+        let server_inputs = ServerDialogInputs {
+            name: make_input("", "必填", window, cx),
+            address: make_input("", "必填", window, cx),
+            port: make_input("22", "", window, cx),
+            user: make_input("", "必填", window, cx),
+            password: make_input("", "", window, cx),
+            password_echo: Rc::new(Cell::new(EchoMode::Password)),
+            private_key: make_input("", "", window, cx),
+            group: cx.new(|cx| EditableComboBoxState::new(window, cx, "无分组")),
+            path: make_input("", "", window, cx),
+            command: make_input("", "", window, cx),
+            encoding: encoding_combo(cx),
+            // 原版 getBackSpaceKey / getDeleteKey 的项顺序。
+            backspace: key_combo(plugins::BACKSPACE_KEYS, cx),
+            delete: key_combo(plugins::DELETE_KEYS, cx),
+        };
+        let group_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("组名称（必填）"));
+        let panel_list_focus = cx.focus_handle();
         let search = search_input.clone();
         // 注意：订阅回调的第一个参数就是 MainWindow 的可变借用。
         // 这里不能再 `weak.update(...)` 原地更新自己，否则 GPUI 会报
@@ -917,6 +1006,9 @@ impl MainWindow {
             panel_back_focus,
             rename_normal,
             rename_remote,
+            server_inputs,
+            group_name_input,
+            panel_list_focus,
             inputs,
             servers: ServerConfig::load(),
             commands: CommandConfig::load(),
@@ -2276,10 +2368,22 @@ impl MainWindow {
 
     /// 原版 `refreshSearchState`：列表数量 >= 2 时显示搜索框。
     /// 远程管理页总会加“分组/服务器”两个标签，因此搜索框恒显示。
-    fn panel_search_visible(&self, kind: PluginKind) -> bool {        match kind {
-            PluginKind::Remote => true,
-            PluginKind::Commands => self.commands.commands.len() >= 2,
+    /// `CommonPanel::refreshSearchState`：列表计数 >= 2 才显示搜索框。
+    /// 主列表页带“分组/服务器”两个标签行，远程管理页恒显示；分组页按组内
+    /// 服务器数判断；搜索结果页没有搜索框。
+    fn page_search_visible(&self, kind: PluginKind, page: &PanelPage) -> bool {
+        match page {
+            PanelPage::Manage => match kind {
+                PluginKind::Remote => true,
+                PluginKind::Commands => self.commands.commands.len() >= 2,
+            },
+            PanelPage::Group { name } => self.servers.group_server_count(name) >= 2,
+            PanelPage::Search { .. } => false,
         }
+    }
+
+    fn panel_search_visible(&self, kind: PluginKind) -> bool {
+        self.page_search_visible(kind, &PanelPage::Manage)
     }
 
     /// 原版 `MainWindow::showPlugin`：打开右侧插件；查找栏与插件互斥。
@@ -2302,7 +2406,10 @@ impl MainWindow {
                 panel.kind = kind;
                 panel.page = PanelPage::Manage;
                 panel.prev_page = None;
+                panel.history.clear();
                 panel.selected = None;
+                panel.hovered = None;
+                panel.func_focus = None;
                 panel.closing = false;
                 panel.enter_seq += 1;
                 panel.page_seq += 1;
@@ -2317,11 +2424,15 @@ impl MainWindow {
                     prev_page: None,
                     page_seq: 1,
                     selected: None,
+                    hovered: None,
+                    func_focus: None,
+                    history: Vec::new(),
                 });
             }
         }
         if focus_panel && self.panel_search_visible(kind) {
-            cx.focus_view(&self.panel_search, window);
+            let search = self.panel_search.clone();
+            self.focus_input_deferred(search, cx);
         } else {
             self.focus_active_terminal(window, cx);
         }
@@ -2394,6 +2505,7 @@ impl MainWindow {
     }
 
     /// 原版 `showCurSearchResult`：面板搜索框回车进入搜索结果页。
+    /// 分组页里搜索是组内搜索（原版 `refreshDataByGroupAndFilter`）。
     fn open_panel_search(&mut self, filter: String, cx: &mut Context<Self>) {
         let Some(panel) = self.plugin_panel.as_mut() else {
             return;
@@ -2401,9 +2513,16 @@ impl MainWindow {
         if panel.closing || matches!(panel.page, PanelPage::Search { .. }) {
             return;
         }
+        let group = match &panel.page {
+            PanelPage::Group { name } => Some(name.clone()),
+            _ => None,
+        };
+        panel.history.push(panel.page.clone());
         panel.prev_page = Some(panel.page.clone());
-        panel.page = PanelPage::Search { filter };
+        panel.page = PanelPage::Search { filter, group };
         panel.selected = None;
+        panel.hovered = None;
+        panel.func_focus = None;
         panel.page_seq += 1;
         let seq = panel.page_seq;
         cx.spawn(async move |weak, cx| {
@@ -2425,18 +2544,29 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// 搜索结果页返回主列表（原版 `showPrevPanel`）。
-    fn back_to_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 原版 `RemoteManagementTopPanel::showGroupPanel`：进入分组页。
+    /// `focus_panel` 对应原版 “键盘触发/焦点在列表上”（焦点落到返回键）。
+    fn show_group_page(
+        &mut self,
+        name: &str,
+        focus_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(panel) = self.plugin_panel.as_mut() else {
             return;
         };
-        if panel.closing || matches!(panel.page, PanelPage::Manage) {
+        if panel.closing {
             return;
         }
-        let kind = panel.kind;
+        panel.history.push(panel.page.clone());
         panel.prev_page = Some(panel.page.clone());
-        panel.page = PanelPage::Manage;
+        panel.page = PanelPage::Group {
+            name: name.to_string(),
+        };
         panel.selected = None;
+        panel.hovered = None;
+        panel.func_focus = None;
         panel.page_seq += 1;
         let seq = panel.page_seq;
         cx.spawn(async move |weak, cx| {
@@ -2453,14 +2583,98 @@ impl MainWindow {
             });
         })
         .detach();
-        // 原版 `showRemoteManagementPanel/showCustomCommandPanel` 会
-        // `refreshPanel()` → `clearSearchInfo()`，返回主列表时搜索框清空。
+        // 原版 refreshData → refreshSearchState → clearEdit。
         self.panel_search
             .update(cx, |state, cx| state.set_value("", window, cx));
-        if self.panel_search_visible(kind) {
-            cx.focus_view(&self.panel_search, window);
+        if focus_panel {
+            self.focus_panel_back_deferred(cx);
         } else {
             self.focus_active_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 搜索结果页/分组页返回上一页（原版 `showPrevPanel`）。
+    fn back_to_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 原版用 `m_listWidget->getFocusState()` 决定返回后是否把焦点还给
+        // 列表：分组页的返回键有焦点 ↔ 当初是从键盘进入的。
+        let back_was_focused = self.panel_back_focus.is_focused(window);
+        let Some(panel) = self.plugin_panel.as_mut() else {
+            return;
+        };
+        if panel.closing || matches!(panel.page, PanelPage::Manage) {
+            return;
+        }
+        let kind = panel.kind;
+        let from = panel.page.clone();
+        let mut next = panel.history.pop().unwrap_or(PanelPage::Manage);
+        // 分组最后一个服务器被删除/移走后，原版分组页自动退回上一页。
+        if let PanelPage::Group { name } = &next {
+            if self.servers.group_server_count(name) == 0 {
+                next = PanelPage::Manage;
+            }
+        }
+        panel.prev_page = Some(panel.page.clone());
+        panel.page = next.clone();
+        panel.selected = None;
+        panel.hovered = None;
+        panel.func_focus = None;
+        panel.page_seq += 1;
+        let seq = panel.page_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(plugins::PAGE_ANIM_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(panel) = this.plugin_panel.as_mut() {
+                    if panel.page_seq == seq {
+                        panel.prev_page = None;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        // 原版 `refreshPanel()` / `refreshData()` → `clearSearchInfo()`。
+        self.panel_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        // 返回后的焦点落点（原版 `setFocusBack` / `setFocusInPanel`）：
+        // - 回到主列表（来自分组）且有焦点：选中原分组条目；
+        // - 有搜索框：聚焦搜索框；
+        // - 回到分组页且无搜索框：选中组内第一项；
+        // - 否则交回终端/返回键。
+        let restore_group = match (&next, &from) {
+            (PanelPage::Manage, PanelPage::Group { name }) if back_was_focused => Some(name.clone()),
+            _ => None,
+        };
+        if let Some(name) = restore_group {
+            let items = self.panel_items_for_page();
+            let target = items
+                .iter()
+                .position(|item| item.kind == ItemKind::Group && item.title == name)
+                .or_else(|| (!items.is_empty()).then_some(0));
+            if let Some(index) = target {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(index);
+                }
+                self.focus_panel_list_deferred(cx);
+            } else {
+                self.focus_active_terminal(window, cx);
+            }
+        } else if self.page_search_visible(kind, &next) {
+            let search = self.panel_search.clone();
+            self.focus_input_deferred(search, cx);
+        } else if matches!(next, PanelPage::Group { .. })
+            && !self.panel_items_for_page().is_empty()
+        {
+            if let Some(panel) = self.plugin_panel.as_mut() {
+                panel.selected = Some(0);
+            }
+            self.focus_panel_list_deferred(cx);
+        } else if matches!(next, PanelPage::Manage) {
+            self.focus_active_terminal(window, cx);
+        } else {
+            self.focus_panel_back_deferred(cx);
         }
         cx.notify();
     }
@@ -2473,6 +2687,475 @@ impl MainWindow {
                 window.focus(&focus, cx);
             });
         });
+    }
+
+    /// 当前面板页的条目（键盘导航/回车执行使用）。
+    fn panel_items_for_page(&self) -> Vec<PanelItem> {
+        let Some(panel) = self.plugin_panel.as_ref() else {
+            return Vec::new();
+        };
+        match (&panel.page, panel.kind) {
+            (PanelPage::Manage, PluginKind::Remote) => plugins::remote_manage_items(&self.servers),
+            (PanelPage::Manage, PluginKind::Commands) => plugins::command_items(&self.commands),
+            (PanelPage::Group { name }, _) => plugins::remote_group_items(&self.servers, name),
+            (PanelPage::Search { filter, group }, PluginKind::Remote) => {
+                plugins::remote_search_items(&self.servers, filter, group.as_deref())
+            }
+            (PanelPage::Search { filter, .. }, PluginKind::Commands) => {
+                plugins::command_search_items(&self.commands, filter)
+            }
+        }
+    }
+
+    /// 列表键盘（原版 `ListView::keyPressEvent` + `ItemWidget::keyPressEvent`）：
+    /// Up/Down/Home/End 移动选中项并在两端截停；Enter/Space 执行；
+    /// Right 对分组是进入、对服务器是编辑（原版聚焦编辑键后回车）。
+    fn panel_list_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.plugin_panel.as_ref() else {
+            return;
+        };
+        if panel.closing {
+            return;
+        }
+        let kind = panel.kind;
+        let selected = panel.selected.unwrap_or(0);
+        let items = self.panel_items_for_page();
+        if items.is_empty() {
+            return;
+        }
+        let last = items.len() - 1;
+        let key = event.keystroke.key.as_str();
+        match key {
+            "up" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(selected.saturating_sub(1));
+                    panel.func_focus = None;
+                }
+            }
+            "down" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some((selected + 1).min(last));
+                    panel.func_focus = None;
+                }
+            }
+            "home" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(0);
+                    panel.func_focus = None;
+                }
+            }
+            "end" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(last);
+                    panel.func_focus = None;
+                }
+            }
+            "left" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.func_focus = None;
+                }
+            }
+            "enter" | "space" | "right" => {
+                let item = items[selected.min(last)].clone();
+                if matches!(
+                    item.kind,
+                    ItemKind::GroupLabel | ItemKind::ItemLabel
+                ) {
+                    return;
+                }
+                let func_focused = self
+                    .plugin_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.func_focus == Some(selected.min(last)));
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(selected.min(last));
+                }
+                match (kind, key, item.kind) {
+                    // 原版 ItemWidget::rightKeyPress：分组 Right 与 Enter
+                    // 一样打开分组页；服务器 Right 只把焦点移到铅笔按钮，
+                    // 再按 Enter/Space 才打开编辑对话框。
+                    (PluginKind::Remote, "right", ItemKind::Group) => {
+                        self.show_group_page(&item.title, true, window, cx);
+                    }
+                    (PluginKind::Remote, "right", _) => {
+                        if let Some(panel) = self.plugin_panel.as_mut() {
+                            panel.func_focus = Some(selected.min(last));
+                        }
+                    }
+                    (PluginKind::Remote, _, ItemKind::Group) => {
+                        self.show_group_page(&item.title, true, window, cx);
+                    }
+                    (PluginKind::Remote, _, _) if func_focused => {
+                        self.open_server_dialog(Some(item.title.clone()), window, cx);
+                    }
+                    (PluginKind::Remote, _, _) => {
+                        self.connect_server(&item.title, window, cx);
+                    }
+                    // T24 接入自定义命令执行。
+                    (PluginKind::Commands, _, _) => {}
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// 打开服务器添加/编辑对话框（原版 `ServerConfigOptDlg`）。
+    fn open_server_dialog(
+        &mut self,
+        editing: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = editing
+            .as_ref()
+            .and_then(|name| self.servers.find(name).cloned());
+        let inputs = &self.server_inputs;
+        let mut set = |state: &Entity<InputState>, value: &str, cx: &mut Context<Self>| {
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+        };
+        match &entry {
+            Some(entry) => {
+                set(&inputs.name, &entry.name, cx);
+                set(&inputs.address, &entry.address, cx);
+                set(&inputs.port, &entry.port.to_string(), cx);
+                set(&inputs.user, &entry.user, cx);
+                set(&inputs.password, &entry.password, cx);
+                set(&inputs.private_key, &entry.private_key, cx);
+                set(&inputs.path, &entry.path, cx);
+                set(&inputs.command, &entry.command, cx);
+                inputs.group.update(cx, |state, cx| {
+                    state.set_text(&entry.group, window, cx);
+                    cx.notify();
+                });
+                select_combo(&self.server_inputs.encoding, &entry.encoding, cx);
+                select_combo(&self.server_inputs.backspace, &entry.backspace, cx);
+                select_combo(&self.server_inputs.delete, &entry.delete, cx);
+            }
+            None => {
+                set(&inputs.name, "", cx);
+                set(&inputs.address, "", cx);
+                set(&inputs.port, "22", cx);
+                set(&inputs.user, "", cx);
+                set(&inputs.password, "", cx);
+                set(&inputs.private_key, "", cx);
+                set(&inputs.path, "", cx);
+                set(&inputs.command, "", cx);
+                inputs.group.update(cx, |state, cx| {
+                    state.set_text("", window, cx);
+                    cx.notify();
+                });
+                select_combo(&self.server_inputs.encoding, "UTF-8", cx);
+                select_combo(
+                    &self.server_inputs.backspace,
+                    plugins::BACKSPACE_KEYS[0],
+                    cx,
+                );
+                select_combo(&self.server_inputs.delete, plugins::DELETE_KEYS[0], cx);
+            }
+        }
+        // 分组下拉的候选项 = 现有分组（原版 getServerConfigs().keys()）。
+        let groups: Vec<SharedString> = self
+            .servers
+            .groups
+            .iter()
+            .map(|group| SharedString::from(group.clone()))
+            .collect();
+        inputs.group.update(cx, |state, _| {
+            state.set_items(groups);
+        });
+        inputs.password_echo.set(EchoMode::Password);
+        dtk_gpui::widgets::sync_password_masked(
+            &inputs.password,
+            &inputs.password_echo,
+            window,
+            cx,
+        );
+        self.dialog = Some(DialogKind::ServerConfig(ServerDialog {
+            editing,
+            advanced: false,
+            error: None,
+            duplicate_alert: false,
+        }));
+        let name_input = self.server_inputs.name.clone();
+        self.focus_input_deferred(name_input, cx);
+        cx.notify();
+    }
+
+    /// 保存服务器（原版 `slotAddSaveButtonClicked`）：校验顺序、重名单独弹窗。
+    fn save_server_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogKind::ServerConfig(dialog)) = self.dialog.clone() else {
+            return;
+        };
+        let inputs = &self.server_inputs;
+        let name = inputs.name.read(cx).value().to_string();
+        let address = inputs.address.read(cx).value().to_string();
+        let port = inputs.port.read(cx).value().to_string();
+        let user = inputs.user.read(cx).value().to_string();
+        if let Some(error) = plugins::validate_server(
+            &self.servers,
+            dialog.editing.as_deref(),
+            &name,
+            &address,
+            &port,
+            &user,
+        ) {
+            if let Some(state) = self.dialog.as_mut() {
+                if let DialogKind::ServerConfig(dialog) = state {
+                    if error == plugins::ServerFormError::DuplicateName {
+                        dialog.duplicate_alert = true;
+                    } else {
+                        dialog.error = Some(error);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let entry = crate::config::ServerEntry {
+            name: name.trim().to_string(),
+            address: address.trim().to_string(),
+            port: port.trim().parse().unwrap_or(22),
+            user: user.trim().to_string(),
+            group: inputs.group.read(cx).text(cx).trim().to_string(),
+            private_key: inputs.private_key.read(cx).value().to_string(),
+            command: inputs.command.read(cx).value().to_string(),
+            path: inputs.path.read(cx).value().to_string(),
+            encoding: inputs
+                .encoding
+                .read(cx)
+                .model()
+                .selected_text()
+                .to_string(),
+            backspace: inputs
+                .backspace
+                .read(cx)
+                .model()
+                .selected_text()
+                .to_string(),
+            delete: inputs.delete.read(cx).model().selected_text().to_string(),
+            password: inputs.password.read(cx).value().to_string(),
+        };
+        if let Some(old_name) = dialog.editing.as_deref() {
+            self.servers.update(old_name, entry);
+        } else {
+            self.servers.add(entry);
+        }
+        self.servers.save();
+        self.dialog = None;
+        self.ensure_group_page_valid();
+        self.focus_panel_list_deferred(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 分组页的最后一个服务器被删除/移走后自动退回主列表
+    /// （原版 `ServerConfigGroupPanel::onRefreshList`）。
+    fn ensure_group_page_valid(&mut self) {
+        let empty = match self.plugin_panel.as_ref().map(|panel| &panel.page) {
+            Some(PanelPage::Group { name }) => self.servers.group_server_count(name) == 0,
+            _ => false,
+        };
+        if !empty {
+            return;
+        }
+        if let Some(panel) = self.plugin_panel.as_mut() {
+            panel.page = PanelPage::Manage;
+            panel.history.clear();
+            panel.selected = None;
+            panel.hovered = None;
+            panel.func_focus = None;
+            panel.page_seq += 1;
+        }
+    }
+
+    /// 打开分组添加/编辑对话框（原版 `GroupConfigOptDlg`）。
+    fn open_group_dialog(
+        &mut self,
+        editing: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let checked: BTreeSet<String> = if editing.is_empty() {
+            // 新建分组：只列未分组服务器，默认全不勾。
+            BTreeSet::new()
+        } else {
+            self.servers
+                .servers
+                .iter()
+                .filter(|server| server.group == editing)
+                .map(|server| server.name.clone())
+                .collect()
+        };
+        self.group_name_input.update(cx, |state, cx| {
+            state.set_value(editing, window, cx)
+        });
+        self.dialog = Some(DialogKind::GroupConfig(GroupDialog {
+            editing: editing.to_string(),
+            checked,
+            error: None,
+        }));
+        let name_input = self.group_name_input.clone();
+        self.focus_input_deferred(name_input, cx);
+        cx.notify();
+    }
+
+    /// 保存分组（原版 lambda）：勾选的服务器改到新组名，未勾选的旧成员退回未分组。
+    fn save_group_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogKind::GroupConfig(dialog)) = self.dialog.clone() else {
+            return;
+        };
+        let name = self
+            .group_name_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if let Some(error) = plugins::validate_group_name(&name) {
+            if let Some(DialogKind::GroupConfig(dialog)) = self.dialog.as_mut() {
+                dialog.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        let checked: Vec<String> = dialog.checked.iter().cloned().collect();
+        self.servers
+            .set_group_membership(&dialog.editing, &name, &checked);
+        self.servers.save();
+        self.dialog = None;
+        self.focus_panel_list_deferred(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 请求删除（原版 `ListView::deleteItem` 的确认弹窗）。
+    fn request_delete(&mut self, kind: ItemKind, name: &str, cx: &mut Context<Self>) {
+        self.dialog = Some(DialogKind::DeleteItem(DeleteItem {
+            kind,
+            name: name.to_string(),
+        }));
+        cx.notify();
+    }
+
+    /// 确认删除服务器/取消分组。
+    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogKind::DeleteItem(target)) = self.dialog.clone() else {
+            return;
+        };
+        match target.kind {
+            ItemKind::Group => {
+                // 原版 delServerGroupConfig：组内服务器逐个取消分组。
+                self.servers
+                    .set_group_membership(&target.name, "", &[]);
+            }
+            _ => self.servers.remove(&target.name),
+        }
+        self.servers.save();
+        self.dialog = None;
+        // 分组页被清空时退回上一页（原版 GroupPanel::onRefreshList）。
+        self.ensure_group_page_valid();
+        self.focus_panel_list_deferred(cx);
+        window.refresh();
+        cx.notify();
+    }
+
+    /// 焦点切到输入框：延后到本帧末尾。点击本身可能已经在同一帧里改过焦点，
+    /// 直接再 `focus_view` 会触发 gpui 的 “set_focus called more than once”。
+    fn focus_input_deferred(&self, target: Entity<InputState>, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, move |_, window, cx| {
+                let focus = Focusable::focus_handle(target.read(cx), cx);
+                window.focus(&focus, cx);
+            });
+        });
+    }
+
+    fn focus_panel_list_deferred(&self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let focus = self.panel_list_focus.clone();
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, move |_, window, cx| {
+                window.focus(&focus, cx);
+            });
+        });
+    }
+
+    /// 原版 `RemoteManagementPlugin::doCennectServer`：生成 expect 脚本、清空
+    /// 当前输入行、发送连接命令、按提示符注入密码，100ms 后标记远程会话。
+    fn connect_server(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.servers.find(name).cloned() else {
+            return;
+        };
+        if let Some(terminal) = self.active_terminal() {
+            if terminal.read(cx).has_running_process() {
+                // 原版 createCurrentTerminalProperties：新标签继承当前工作目录。
+                let workdir = terminal.read(cx).working_directory();
+                self.new_tab_with(
+                    LaunchOptions {
+                        workdir: Some(workdir),
+                        ..LaunchOptions::default()
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+        let Some(terminal) = self.active_terminal() else {
+            return;
+        };
+        let script = match ssh_login_command(&entry) {
+            Ok(command) => command,
+            Err(error) => {
+                self_alert(
+                    self,
+                    &format!("无法创建远程连接脚本：{error}"),
+                    cx,
+                );
+                return;
+            }
+        };
+        let command = format!("{script}\n");
+        terminal.update(cx, |term, _| term.clear_input_line());
+        // 原版 showPlugin(PLUGIN_TYPE_NONE) + focusCurrentPage。
+        self.hide_plugin(false, window, cx);
+        self.focus_active_terminal(window, cx);
+        let user = entry.user.clone();
+        let host = entry.address.clone();
+        let password = entry.password.clone();
+        let backspace = entry.backspace.clone();
+        let delete = entry.delete.clone();
+        let encoding = entry.encoding.clone();
+        let weak = cx.weak_entity();
+        cx.spawn(async move |_weak, cx| {
+            // 原版 sleep(100)：等 Ctrl+U 生效后再发连接命令。
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let _ = terminal.update(cx, |term, cx| {
+                term.send_text(&command);
+                term.input_remote_password(password, cx);
+            });
+            // 原版连接后 100ms 判断前台进程是否是 expect。
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let connected = terminal.update(cx, |term, _| term.is_in_remote_server());
+            if connected {
+                terminal.update(cx, |term, cx| {
+                    term.set_remote_server(&user, &host, cx);
+                    term.apply_erase_modes(&backspace, &delete);
+                    term.set_remote_encoding(&encoding);
+                });
+                let _ = weak.update(cx, |this, cx| this.refresh_titles(cx));
+            }
+        })
+        .detach();
     }
 
     /// 原版 `slotShortcutFind` / 右键“查找”：打开 PageSearchBar。
@@ -2628,16 +3311,20 @@ impl MainWindow {
         let close_seq = panel.close_seq;
         let closing = panel.closing;
         let selected = panel.selected;
+        let hovered = panel.hovered;
+        let func_focus = panel.func_focus;
         let p = cx.dtk_palette().clone();
         let width = plugins::PANEL_WIDTH as f32;
 
-        // 转场方向：主列表 → 搜索结果时新页自右进、旧页往左出；返回相反。
+        // 转场方向：进入更深一页（分组/搜索）时新页自右进、旧页往左出；
+        // 返回上一页（上一页是分组/搜索）时相反。
         let direction = match &prev_page {
             Some(PanelPage::Manage) => 1.0f32,
-            Some(PanelPage::Search { .. }) => -1.0f32,
+            Some(PanelPage::Group { .. } | PanelPage::Search { .. }) => -1.0f32,
             None => 0.0,
         };
-        let current = self.render_panel_page(kind, &page, selected, page_seq, window, cx);
+        let current =
+            self.render_panel_page(kind, &page, selected, hovered, func_focus, page_seq, window, cx);
         let current_page = if direction == 0.0 {
             div()
                 .absolute()
@@ -2658,7 +3345,9 @@ impl MainWindow {
                 .into_any_element()
         };
         let prev = prev_page.as_ref().map(|prev| {
-            let out = self.render_panel_page(kind, prev, selected, page_seq, window, cx);
+            let out = self.render_panel_page(
+                kind, prev, selected, hovered, func_focus, page_seq, window, cx,
+            );
             div()
                 .absolute()
                 .size_full()
@@ -2722,15 +3411,30 @@ impl MainWindow {
         kind: PluginKind,
         page: &PanelPage,
         selected: Option<usize>,
+        hovered: Option<usize>,
+        func_focus: Option<usize>,
         page_seq: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match page {
-            PanelPage::Manage => self.render_manage_page(kind, selected, page_seq, window, cx),
-            PanelPage::Search { filter } => {
-                self.render_search_page(kind, filter, selected, page_seq, window, cx)
+            PanelPage::Manage => {
+                self.render_manage_page(kind, selected, hovered, func_focus, page_seq, window, cx)
             }
+            PanelPage::Group { name } => self.render_group_page(
+                kind, name, selected, hovered, func_focus, page_seq, window, cx,
+            ),
+            PanelPage::Search { filter, group } => self.render_search_page(
+                kind,
+                filter,
+                group.as_deref(),
+                selected,
+                hovered,
+                func_focus,
+                page_seq,
+                window,
+                cx,
+            ),
         }
     }
 
@@ -2739,6 +3443,8 @@ impl MainWindow {
         &self,
         kind: PluginKind,
         selected: Option<usize>,
+        hovered: Option<usize>,
+        func_focus: Option<usize>,
         page_seq: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2756,7 +3462,7 @@ impl MainWindow {
             .gap(px(plugins::SPACE as f32));
         // 原版 `refreshSearchState`：列表数量 >= 2 时显示搜索框；远程管理页
         // 恒有两个标签，所以搜索框总在。
-        if self.panel_search_visible(kind) {
+        if self.page_search_visible(kind, &PanelPage::Manage) {
             page = page.child(
                 div()
                     .px(px(plugins::SPACE as f32))
@@ -2783,6 +3489,8 @@ impl MainWindow {
                     kind,
                     page_seq,
                     selected == Some(index),
+                    hovered == Some(index),
+                    func_focus == Some(index),
                     window,
                     cx,
                 ));
@@ -2790,22 +3498,47 @@ impl MainWindow {
             page = page.child(
                 div()
                     .id((list_id, page_seq))
+                    .track_focus(&self.panel_list_focus)
+                    .focusable()
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .px(px(plugins::SPACE as f32))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.panel_list_key(event, window, cx);
+                    }))
                     .child(column),
             );
         }
         // 原版按钮行：边距 10、按钮间距 10；按钮按可用宽度等分。
         let buttons = match kind {
-            PluginKind::Remote => div()
-                .flex()
-                .gap(px(plugins::SPACE as f32))
-                .px(px(plugins::SPACE as f32))
-                .child(PushButton::new("panel-add-server", "添加服务器").stretch())
-                .child(PushButton::new("panel-add-group", "添加分组").stretch())
-                .into_any_element(),
+            PluginKind::Remote => {
+                let add_server = cx.weak_entity();
+                let add_group = cx.weak_entity();
+                div()
+                    .flex()
+                    .gap(px(plugins::SPACE as f32))
+                    .px(px(plugins::SPACE as f32))
+                    .child(
+                        PushButton::new("panel-add-server", "添加服务器")
+                            .stretch()
+                            .on_click(move |_, window, cx| {
+                                let _ = add_server.update(cx, |this, cx| {
+                                    this.open_server_dialog(None, window, cx)
+                                });
+                            }),
+                    )
+                    .child(
+                        PushButton::new("panel-add-group", "添加分组")
+                            .stretch()
+                            .on_click(move |_, window, cx| {
+                                let _ = add_group.update(cx, |this, cx| {
+                                    this.open_group_dialog("", window, cx)
+                                });
+                            }),
+                    )
+                    .into_any_element()
+            }
             PluginKind::Commands => div()
                 .px(px(plugins::SPACE as f32))
                 .child(PushButton::new("panel-add-command", "添加命令").stretch())
@@ -2849,13 +3582,16 @@ impl MainWindow {
         &self,
         kind: PluginKind,
         filter: &str,
+        group: Option<&str>,
         selected: Option<usize>,
+        hovered: Option<usize>,
+        func_focus: Option<usize>,
         page_seq: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let items = match kind {
-            PluginKind::Remote => plugins::remote_search_items(&self.servers, filter, None),
+            PluginKind::Remote => plugins::remote_search_items(&self.servers, filter, group),
             PluginKind::Commands => plugins::command_search_items(&self.commands, filter),
         };
         let p = cx.dtk_palette().clone();
@@ -2873,6 +3609,13 @@ impl MainWindow {
             .when(back_focused, |d| {
                 d.border_2().border_color(p.highlight().to_hsla())
             })
+            // 原版 IconButton：Enter/Space 点击；Left 发射 preFocus 直接返回。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "left") {
+                    this.back_to_panel(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 IconButton::new("panel-back-button", DtkIcon::from_theme("go-previous"))
                     .circle(false)
@@ -2924,6 +3667,8 @@ impl MainWindow {
                 kind,
                 page_seq,
                 selected == Some(index),
+                hovered == Some(index),
+                func_focus == Some(index),
                 window,
                 cx,
             ));
@@ -2931,19 +3676,125 @@ impl MainWindow {
         page = page.child(
             div()
                 .id((list_id, page_seq))
+                .track_focus(&self.panel_list_focus)
+                .focusable()
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()
                 .px(px(plugins::SPACE as f32))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.panel_list_key(event, window, cx);
+                }))
                 .child(column),
         );
         page.into_any_element()
     }
 
+    /// 分组页（原版 `ServerConfigGroupPanel`）：返回键 + 固定 172 宽搜索框
+    /// （组内服务器 >= 2 才显示）+ 组内服务器列表。
+    fn render_group_page(
+        &self,
+        kind: PluginKind,
+        group: &str,
+        selected: Option<usize>,
+        hovered: Option<usize>,
+        func_focus: Option<usize>,
+        page_seq: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items = plugins::remote_group_items(&self.servers, group);
+        let p = cx.dtk_palette().clone();
+        let back_focused = self.panel_back_focus.is_focused(window);
+        let back_weak = cx.weak_entity();
+        let back_focus = self.panel_back_focus.clone();
+        let back = div()
+            .id("panel-group-back")
+            .track_focus(&back_focus)
+            .focusable()
+            .w(px(36.))
+            .h(px(36.))
+            .rounded(px(8.))
+            .when(back_focused, |d| {
+                d.border_2().border_color(p.highlight().to_hsla())
+            })
+            // 原版 IconButton：Enter/Space 点击；Left 发射 preFocus 直接返回。
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "left") {
+                    this.back_to_panel(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                IconButton::new("panel-group-back-button", DtkIcon::from_theme("go-previous"))
+                    .circle(false)
+                    .on_click(move |_, window, cx| {
+                        let _ = back_weak.update(cx, |this, cx| this.back_to_panel(window, cx));
+                    }),
+            );
+        let mut header = div()
+            .flex()
+            .items_center()
+            .h(px(36.))
+            .gap(px(plugins::SPACE as f32))
+            .pl(px(plugins::SPACE as f32))
+            .child(back);
+        if self.page_search_visible(kind, &PanelPage::Group { name: group.to_string() }) {
+            header = header.child(
+                div()
+                    .w(px(plugins::GROUP_SEARCH_WIDTH as f32))
+                    .h(px(line_edit_height_for(cx) as f32))
+                    .child(search_edit(&self.panel_search, cx).w_full()),
+            );
+        }
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(plugins::SPACE as f32));
+        for (index, item) in items.iter().enumerate() {
+            column = column.child(self.render_panel_item(
+                item,
+                index,
+                kind,
+                page_seq,
+                selected == Some(index),
+                hovered == Some(index),
+                func_focus == Some(index),
+                window,
+                cx,
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .pt(px(plugins::SPACE as f32))
+            .gap(px(plugins::SPACE as f32))
+            .child(header)
+            .child(
+                div()
+                    .id(("panel-group-list", page_seq))
+                    .track_focus(&self.panel_list_focus)
+                    .focusable()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(plugins::SPACE as f32))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.panel_list_key(event, window, cx);
+                    }))
+                    .child(column),
+            )
+            .into_any_element()
+    }
+
     /// 单个列表条目（原版 `ItemWidget`）：
     /// - 标签行（分组/服务器）：40px 高、透明底、T7 单行；
     /// - 条目/分组：60px（紧凑 52）高、Base+ItemBackground 圆角底；图标 44，
-    ///   两行文本（T7/T8），文本宽 138、超出省略；悬停换 ObviousBackground。
+    ///   两行文本（T7/T8），文本宽 138、超出省略；悬停换 ObviousBackground；
+    /// - 悬停/选中时显示 20px 功能键（分组箭头/服务器铅笔）和删除键；
+    ///   分组箭头常显（原版 `setFuncIcon(Group)` 初始化即 show）。
     fn render_panel_item(
         &self,
         item: &PanelItem,
@@ -2951,6 +3802,8 @@ impl MainWindow {
         kind: PluginKind,
         page_seq: usize,
         selected: bool,
+        hovered: bool,
+        func_focused: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2990,20 +3843,61 @@ impl MainWindow {
                 }
             },
         };
-        let hover = p.obvious_background().to_hsla();
+        let hover_bg = p.obvious_background().to_hsla();
         let highlight = p.highlight().to_hsla();
-        div()
+        let group = item.kind == ItemKind::Group;
+        let title = item.title.clone();
+        let remote = kind == PluginKind::Remote;
+        let item_kind = item.kind;
+
+        let weak = cx.weak_entity();
+        let focus = self.panel_list_focus.clone();
+        let body_title = title.clone();
+        let body_group = group;
+        let body_weak = weak.clone();
+        let mut root = div()
             .id(("panel-item", page_seq * 1000 + index))
+            .relative()
             .w(px(plugins::ITEM_WIDTH as f32))
             .h(px(height as f32))
             .flex()
             .items_center()
             .rounded(px(8.))
             .bg(p.item_background().to_hsla())
-            .hover(move |s| s.bg(hover))
+            .hover(move |s| s.bg(hover_bg))
             .when(selected, move |d| {
                 d.border_2().border_color(highlight)
-            })
+            });
+        if remote {
+            root = root
+                .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                    let target = entered.then_some(index);
+                    if let Some(panel) = this.plugin_panel.as_mut() {
+                        if panel.hovered != target {
+                            panel.hovered = target;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_click(move |_, window, cx| {
+                    window.focus(&focus, cx);
+                    let _ = body_weak.update(cx, |this, cx| {
+                        if let Some(panel) = this.plugin_panel.as_mut() {
+                            panel.selected = Some(index);
+                            panel.func_focus = None;
+                            cx.notify();
+                        }
+                        if body_group {
+                            // 鼠标点击分组不抢焦点（原版 isFocusOn=false）。
+                            this.show_group_page(&body_title, false, window, cx);
+                        } else {
+                            this.connect_server(&body_title, window, cx);
+                        }
+                    });
+                });
+        }
+
+        root = root
             .child(
                 div()
                     .w(px(60.))
@@ -3033,8 +3927,96 @@ impl MainWindow {
                             .text_ellipsis()
                             .child(item.subtitle.clone()),
                     ),
-            )
-            .into_any_element()
+            );
+        if remote && (hovered || selected || group || func_focused) {
+            // 功能键：分组是箭头（打开分组），服务器是铅笔（编辑）。
+            let func_icon = if group {
+                crate::icons::panel_action_icon("dt_arrow_right", cx.dtk_is_dark(), 20., window)
+            } else {
+                crate::icons::panel_action_icon("dt_edit", cx.dtk_is_dark(), 20., window)
+            };
+            let func_weak = weak.clone();
+            let func_title = title.clone();
+            let func_hover = p.obvious_background().to_hsla();
+            // Right 把焦点落到功能键时画 DTK 焦点框（原版 setFocus 效果）。
+            let func_ring = func_focused.then_some(highlight);
+            root = root.child(
+                div()
+                    .absolute()
+                    .right(px(26.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id(("panel-item-func", page_seq * 1000 + index))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when_some(func_ring, |d, ring| {
+                                d.border_1().border_color(ring)
+                            })
+                            .hover(move |s| s.bg(func_hover))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                let _ = func_weak.update(cx, |this, cx| {
+                                    if group {
+                                        this.open_group_dialog(&func_title, window, cx);
+                                    } else {
+                                        this.open_server_dialog(
+                                            Some(func_title.clone()),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            })
+                            .child(func_icon),
+                    ),
+            );
+        }
+        if remote && (hovered || selected || func_focused) {
+            let delete_weak = weak.clone();
+            let delete_title = title.clone();
+            let delete_hover = p.obvious_background().to_hsla();
+            root = root.child(
+                div()
+                    .absolute()
+                    .right(px(2.))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id(("panel-item-delete", page_seq * 1000 + index))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(delete_hover))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = delete_weak.update(cx, |this, cx| {
+                                    this.request_delete(item_kind, &delete_title, cx);
+                                });
+                            })
+                            .child(crate::icons::panel_action_icon(
+                                "edit-delete",
+                                cx.dtk_is_dark(),
+                                20.,
+                                window,
+                            )),
+                    ),
+            );
+        }
+        root.into_any_element()
     }
 
     /// 原版 `PageSearchBar`（DFloatingWidget）：382×62（含 6px 阴影边距），
@@ -4333,6 +5315,42 @@ impl MainWindow {
                     .into_any_element()
             }
             Some(DialogKind::RenameTab(index)) => self.render_rename_dialog(*index, cx),
+            Some(DialogKind::ServerConfig(dialog)) => {
+                self.render_server_dialog(dialog, window, cx)
+            }
+            Some(DialogKind::GroupConfig(dialog)) => self.render_group_dialog(dialog, window, cx),
+            Some(DialogKind::DeleteItem(target)) => {
+                let (title, message) = plugins::delete_dialog_text(target.kind, &target.name);
+                let weak = cx.weak_entity();
+                let dialog = Dialog::new("confirm-delete-item")
+                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)))
+                    .title(title)
+                    .message(message)
+                    .button(
+                        DialogButton::new("confirm-delete-cancel", "取 消").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.dialog = None;
+                                this.focus_panel_list_deferred(cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .button(
+                        DialogButton::warning("confirm-delete-ok", "删 除").on_click(
+                            move |_, window, cx| {
+                                let _ = weak
+                                    .update(cx, |this, cx| this.confirm_delete(window, cx));
+                            },
+                        ),
+                    )
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.focus_panel_list_deferred(cx);
+                        cx.notify();
+                    }));
+                self.modal(cx, "confirm-delete-layer", dialog)
+                    .into_any_element()
+            }
             Some(DialogKind::ConfirmClose {
                 kind,
                 count,
@@ -4397,6 +5415,609 @@ impl MainWindow {
                 self.modal(cx, "alert-layer", dialog).into_any_element()
             }
         }
+    }
+
+    /// 服务器添加/编辑对话框（原版 `ServerConfigOptDlg`，459 宽；收起 392、
+    /// 展开高级选项 630/编辑 670）。
+    fn render_server_dialog(
+        &self,
+        state: &ServerDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let inputs = &self.server_inputs;
+        let p = cx.dtk_palette().clone();
+        let h = line_edit_height_for(cx) as f32;
+        let editing = state.editing.is_some();
+        let height = if state.advanced {
+            if editing {
+                plugins::SERVER_DIALOG_HEIGHT_ADVANCED_EDIT
+            } else {
+                plugins::SERVER_DIALOG_HEIGHT_ADVANCED_ADD
+            }
+        } else {
+            plugins::SERVER_DIALOG_HEIGHT
+        };
+        // 原版对话框是独立顶层窗口，可以比主窗口高；这里的弹窗叠在窗口内，
+        // 小窗口时把高度压到视口内，超出部分由表单滚动承接。
+        let available = window.viewport_size().height.as_f32().max(240.0) - 16.0;
+        let height = height.min(available as f64);
+        let width = plugins::SERVER_DIALOG_WIDTH;
+        let field_width = 307.0f32;
+        let label = |text: &'static str| {
+            div()
+                .w(px(84.))
+                .h(px(h))
+                .flex()
+                .items_center()
+                .text_size(px(14.))
+                .child(text)
+        };
+
+        let close_weak = cx.weak_entity();
+        let header = div()
+            .h(px(50.))
+            .flex()
+            .items_center()
+            .pl(px(12.))
+            .child(crate::icons::app_icon(36.0, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if editing { "编辑服务器" } else { "添加服务器" }),
+            )
+            .child(
+                IconButton::new("server-dialog-close", DtkIcon::from_theme("window-close")).on_click(
+                    move |_, _, cx| {
+                        let _ = close_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    },
+                ),
+            );
+
+        let error = state.error.as_ref();
+        let alert_field = error.map(|error| error.field());
+        let alert_text = error.map(|error| error.message());
+        let red = p.text_warning().to_hsla();
+        let wrap = |field: plugins::ServerField, inner: AnyElement| {
+            div()
+                .w(px(field_width))
+                .h(px(h))
+                .rounded(px(8.))
+                .when(alert_field == Some(field), |d| {
+                    d.border_1().border_color(red)
+                })
+                .child(inner)
+                .into_any_element()
+        };
+
+        let mut form = div()
+            .id("server-dialog-form")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .pl(px(28.))
+            .pr(px(30.))
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll();
+        form = form
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("服务器名："))
+                    .child(wrap(
+                        plugins::ServerField::Name,
+                        dialog_field(&inputs.name, field_width, cx).into_any_element(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("地址："))
+                    .child(wrap(
+                        plugins::ServerField::Address,
+                        dialog_field(&inputs.address, 169., cx).into_any_element(),
+                    ))
+                    .child(div().w(px(48.)).text_size(px(14.)).child("端口："))
+                    .child(wrap(
+                        plugins::ServerField::Port,
+                        dialog_field(&inputs.port, 70., cx).into_any_element(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("用户名："))
+                    .child(wrap(
+                        plugins::ServerField::User,
+                        dialog_field(&inputs.user, field_width, cx).into_any_element(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("密码："))
+                    .child(div().w(px(field_width)).h(px(h)).child(password_edit(
+                        &inputs.password,
+                        &inputs.password_echo,
+                        cx,
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(label("证书："))
+                    .child({
+                        let private_key_input = inputs.private_key.clone();
+                        let window_handle = self.window_handle;
+                        div().w(px(field_width)).h(px(h)).child(file_chooser_edit(
+                            "server-private-key",
+                            &inputs.private_key,
+                            cx,
+                            move |_, _, cx: &mut App| {
+                                let task = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some(SharedString::from("选择私钥文件")),
+                                });
+                                let input = private_key_input.clone();
+                                cx.spawn(async move |cx| {
+                                    if let Ok(Ok(Some(paths))) = task.await {
+                                        if let Some(path) = paths.first() {
+                                            let value = path.to_string_lossy().to_string();
+                                            let _ = cx.update_window(
+                                                window_handle,
+                                                move |_, window, cx| {
+                                                    input.update(cx, |state, cx| {
+                                                        state.set_value(
+                                                            value.clone(),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                },
+                                            );
+                                        }
+                                    }
+                                })
+                                .detach();
+                            },
+                        ))
+                    }),
+            );
+        if state.advanced {
+            let group_items: Vec<SharedString> = self
+                .servers
+                .groups
+                .iter()
+                .map(|group| SharedString::from(group.clone()))
+                .collect();
+            inputs.group.update(cx, |combo, _| {
+                combo.set_items(group_items);
+            });
+            form = form
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("分组："))
+                        .child(div().w(px(field_width)).h(px(h)).child(
+                            EditableComboBox::new("server-group", &inputs.group)
+                                .width(field_width as f64),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("路径："))
+                        .child(dialog_field(&inputs.path, field_width, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("命令："))
+                        .child(dialog_field(&inputs.command, field_width, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("编码："))
+                        .child(div().w(px(field_width)).h(px(h)).child(
+                            ComboBox::new("server-encoding", &inputs.encoding)
+                                .width(field_width as f64),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("退格键："))
+                        .child(div().w(px(field_width)).h(px(h)).child(
+                            ComboBox::new("server-backspace", &inputs.backspace)
+                                .width(field_width as f64),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(label("删除键："))
+                        .child(div().w(px(field_width)).h(px(h)).child(
+                            ComboBox::new("server-delete", &inputs.delete)
+                                .width(field_width as f64),
+                        )),
+                );
+            if editing {
+                let del_weak = cx.weak_entity();
+                let del_name = state.editing.clone().unwrap_or_default();
+                form = form.child(
+                    div().h(px(30.)).flex().justify_center().child(
+                        div()
+                            .id("server-delete-link")
+                            .cursor_pointer()
+                            .text_color(red)
+                            .text_size(px(14.))
+                            .child("删除服务器")
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = del_weak.update(cx, |this, cx| {
+                                    this.dialog = None;
+                                    this.request_delete(ItemKind::Item, &del_name, cx);
+                                });
+                            }),
+                    ),
+                );
+            }
+        } else {
+            let adv_weak = cx.weak_entity();
+            form = form.child(
+                div().h(px(30.)).flex().justify_center().child(
+                    CommandLinkButton::new("server-advanced", "高级选项").on_click(
+                        move |_, _, cx| {
+                            let _ = adv_weak.update(cx, |this, cx| {
+                                if let Some(DialogKind::ServerConfig(dialog)) =
+                                    this.dialog.as_mut()
+                                {
+                                    dialog.advanced = true;
+                                    dialog.error = None;
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ),
+            );
+        }
+
+        let cancel_weak = cx.weak_entity();
+        let save_weak = cx.weak_entity();
+        let buttons = div()
+            .flex()
+            .gap(px(9.))
+            .px(px(10.))
+            .pb(px(10.))
+            .child(
+                PushButton::new("server-cancel", "取 消")
+                    .stretch()
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                PushButton::suggest("server-save", if editing { "保 存" } else { "添 加" })
+                    .stretch()
+                    .on_click(move |_, window, cx| {
+                        let _ =
+                            save_weak.update(cx, |this, cx| this.save_server_dialog(window, cx));
+                    }),
+            );
+
+        let body = div()
+            .w(px(width as f32))
+            .h(px(height as f32))
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(header)
+            .child(form)
+            .child(buttons);
+        // DAlertControl：提示浮在当前行下方，不改变布局高度。
+        let body = if let (Some(field), Some(text)) = (alert_field, alert_text) {
+            let row = match field {
+                plugins::ServerField::Name => 0.0,
+                plugins::ServerField::Address | plugins::ServerField::Port => 1.0,
+                plugins::ServerField::User => 2.0,
+            };
+            let top = 50.0 + 10.0 + row * (h + 10.0) + h + 2.0;
+            body.child(
+                div()
+                    .id("server-field-alert")
+                    .occlude()
+                    .absolute()
+                    .left(px(122.))
+                    .top(px(top))
+                    .w(px(280.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(hsla(0.0, 0.75, 0.48, 0.96))
+                    .text_size(px(12.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                    .child(text),
+            )
+        } else {
+            body
+        };
+        let base = self.modal(cx, "server-dialog", body);
+        if state.duplicate_alert {
+            let ok_weak = cx.weak_entity();
+            let alert = Dialog::new("server-duplicate-alert")
+                .icon(DtkIcon::from_theme("dialog-warning").size(px(28.)))
+                .title("该服务器名已存在，请重新输入")
+                .button(DialogButton::new("server-duplicate-ok", "确 定").on_click(
+                    move |_, _, cx| {
+                        let _ = ok_weak.update(cx, |this, cx| {
+                            if let Some(DialogKind::ServerConfig(dialog)) = this.dialog.as_mut()
+                            {
+                                dialog.duplicate_alert = false;
+                            }
+                            cx.notify();
+                        });
+                    },
+                ))
+                .on_close(cx.listener(|this, _, _, cx| {
+                    if let Some(DialogKind::ServerConfig(dialog)) = this.dialog.as_mut() {
+                        dialog.duplicate_alert = false;
+                    }
+                    cx.notify();
+                }));
+            div()
+                // 两层弹窗都必须相对同一个全屏定位上下文锚定：裸 `div()`
+                // 只有 0 高，absolute 子层会锚到它被放进流的那个位置。
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .size_full()
+                .child(base)
+                .child(self.modal(cx, "server-duplicate-layer", alert))
+                .into_any_element()
+        } else {
+            base
+        }
+    }
+
+    /// 分组添加/编辑对话框（原版 `GroupConfigOptDlg`）：组名 + 服务器勾选列表。
+    fn render_group_dialog(
+        &self,
+        state: &GroupDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let h = line_edit_height_for(cx) as f32;
+        let editing = !state.editing.is_empty();
+        let width = plugins::GROUP_DIALOG_WIDTH as f32;
+        let servers = plugins::group_dialog_servers(&self.servers, &state.editing);
+        let close_weak = cx.weak_entity();
+        let header = div()
+            .h(px(50.))
+            .flex()
+            .items_center()
+            .pl(px(12.))
+            .child(crate::icons::app_icon(36.0, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(if editing { "编辑分组" } else { "添加分组" }),
+            )
+            .child(
+                IconButton::new("group-dialog-close", DtkIcon::from_theme("window-close")).on_click(
+                    move |_, _, cx| {
+                        let _ = close_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    },
+                ),
+            );
+
+        let mut list = div()
+            .id("group-dialog-list")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .max_h(px(plugins::GROUP_DIALOG_LIST_HEIGHT as f32))
+            .overflow_y_scroll();
+        for (index, (name, subtitle)) in servers.iter().enumerate() {
+            let checked = state.checked.contains(name);
+            let check_weak = cx.weak_entity();
+            let key = name.clone();
+            // 原版 UngroupedItem：点整行等同切换复选（复选框自身点击不冒泡）。
+            let row_weak = cx.weak_entity();
+            let row_key = name.clone();
+            list = list.child(
+                div()
+                    .id(("group-dialog-row", index))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(60.))
+                    .w(px(352.))
+                    .rounded(px(8.))
+                    .bg(p.item_background().to_hsla())
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        let key = row_key.clone();
+                        let _ = row_weak.update(cx, |this, cx| {
+                            if let Some(DialogKind::GroupConfig(dialog)) = this.dialog.as_mut() {
+                                if dialog.checked.contains(&key) {
+                                    dialog.checked.remove(&key);
+                                } else {
+                                    dialog.checked.insert(key.clone());
+                                }
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .id(("group-server-check-wrap", index))
+                            .w(px(28.))
+                            .flex()
+                            .justify_center()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(
+                            CheckBox::new(("group-server-check", index))
+                                .checked(checked)
+                                .on_change(move |checked, _, cx| {
+                                    let checked = *checked;
+                                    let key = key.clone();
+                                    let _ = check_weak.update(cx, |this, cx| {
+                                        if let Some(DialogKind::GroupConfig(dialog)) =
+                                            this.dialog.as_mut()
+                                        {
+                                            if checked {
+                                                dialog.checked.insert(key.clone());
+                                            } else {
+                                                dialog.checked.remove(&key);
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                    )
+                    .child(
+                        div().w(px(44.)).flex().justify_center().child(
+                            crate::icons::panel_item_icon(
+                                "dt_server",
+                                cx.dtk_is_dark(),
+                                44.,
+                                window,
+                            ),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .text_ellipsis()
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(p.text_tips().to_hsla())
+                                    .text_ellipsis()
+                                    .child(subtitle.clone()),
+                            ),
+                    ),
+            );
+        }
+
+        let cancel_weak = cx.weak_entity();
+        let save_weak = cx.weak_entity();
+        let buttons = div()
+            .flex()
+            .gap(px(9.))
+            .px(px(10.))
+            .pb(px(10.))
+            .child(
+                PushButton::new("group-cancel", "取 消")
+                    .stretch()
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel_weak.update(cx, |this, cx| {
+                            this.dialog = None;
+                            this.focus_panel_list_deferred(cx);
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                PushButton::suggest("group-save", if editing { "保 存" } else { "添 加" })
+                    .stretch()
+                    .on_click(move |_, window, cx| {
+                        let _ = save_weak.update(cx, |this, cx| this.save_group_dialog(window, cx));
+                    }),
+            );
+
+        let mut body = div()
+            .w(px(width))
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(header)
+            .child(
+                div().px(px(14.)).child(
+                    div()
+                        .h(px(h))
+                        .child(dialog_field(&self.group_name_input, width - 28., cx)),
+                ),
+            )
+            .child(div().px(px(14.)).child(list))
+            .child(buttons);
+        if let Some(error) = state.error {
+            body = body.child(
+                div()
+                    .id("group-name-alert")
+                    .occlude()
+                    .absolute()
+                    .left(px(24.))
+                    .top(px(50.0 + 10.0 + h + 2.0))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(hsla(0.0, 0.75, 0.48, 0.96))
+                    .text_size(px(12.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 1.0))
+                    .child(error),
+            );
+        }
+        self.modal(cx, "group-dialog", body).into_any_element()
     }
 
     fn modal(&self, cx: &mut Context<Self>, id: &'static str, content: impl IntoElement) -> AnyElement {
@@ -4485,6 +6106,92 @@ fn navigation_target(
         // Qt `QRect::contains(QPoint)` 含边界（右侧/下侧边缘也算在矩形内）。
         (x >= l && x <= r && y >= t && y <= b).then_some(*id)
     })
+}
+
+/// 编码下拉（原版 `getTextCodec`：`Utils::encodeList()` 的固定顺序）。
+fn encoding_combo(cx: &mut Context<MainWindow>) -> Entity<ComboBoxState> {
+    let items: Vec<SharedString> = plugins::ENCODINGS
+        .iter()
+        .map(|name| SharedString::from(*name))
+        .collect();
+    cx.new(|cx| ComboBoxState::with_items(items, cx))
+}
+
+/// 退格/删除键下拉。
+fn key_combo(items: &[&str], cx: &mut Context<MainWindow>) -> Entity<ComboBoxState> {
+    let items: Vec<SharedString> = items.iter().map(|name| SharedString::from(*name)).collect();
+    cx.new(|cx| ComboBoxState::with_items(items, cx))
+}
+
+/// 按下拉项文本选中（找不到时回到第 0 项，与原版 `setCurrentIndex` 一致）。
+fn select_combo(state: &Entity<ComboBoxState>, value: &str, cx: &mut Context<MainWindow>) {
+    state.update(cx, |state, cx| {
+        let index = state
+            .model()
+            .items()
+            .iter()
+            .position(|item| item.as_ref() == value)
+            .unwrap_or(0);
+        if state.model().selected_index() != index {
+            state.model_mut().select(index);
+            cx.notify();
+        }
+    });
+}
+
+/// 原版 `:/other/ssh_login.sh` 模板（expect 脚本，执行时自删）。
+const SSH_LOGIN_TEMPLATE: &str = include_str!("../assets/other/ssh_login.sh");
+/// 原版 `RemoteManagementPlugin::createShellFile` 拼在远端命令前的提示。
+const SSH_RZ_WARNING: &str =
+    "在您使用右键菜单进行上传和下载文件之前， 请先确保服务器已经安装了 rz和sz 命令。";
+
+/// 原版 `RemoteManagementPlugin::createShellFile`：把服务器配置写进临时
+/// expect 脚本，返回要发给终端的完整命令行。
+///
+/// 密码按原版 6.5.22 的处理**不**放在命令行里（`<<PASSWORD>>` 替换为空），
+/// 由 `inputRemotePassword` 在前台进程变成 expect 后按提示符注入。
+fn ssh_login_command(entry: &crate::config::ServerEntry) -> std::io::Result<String> {
+    let use_key = !entry.private_key.trim().is_empty();
+    let authentication = if use_key { "yes" } else { "no" };
+    let private_key = if use_key {
+        entry.private_key.as_str()
+    } else {
+        "NoPrivateKeyPath"
+    };
+    let mut remote_command = format!("echo {SSH_RZ_WARNING} && ");
+    if !entry.path.is_empty() {
+        remote_command.push_str("cd ");
+        remote_command.push_str(&entry.path);
+        remote_command.push_str(" && ");
+    }
+    if !entry.command.is_empty() {
+        remote_command.push_str(&entry.command);
+        remote_command.push_str(" && ");
+    }
+    let script = SSH_LOGIN_TEMPLATE
+        .replace("<<AUTHENTICATION>>", authentication)
+        .replace("<<REMOTE_COMMAND>>", &remote_command);
+    let path = std::env::temp_dir().join(format!("terminal-{}", random_token()));
+    std::fs::write(&path, script)?;
+    // 与原版拼参数顺序一致：user、address、port、private_key、password(空)。
+    Ok(format!(
+        "expect -f {} '{}' {} {} '{}' ''",
+        path.display(),
+        entry.user,
+        entry.address,
+        entry.port,
+        private_key
+    ))
+}
+
+/// 原版 `Utils::getRandString`：临时脚本名后缀（pid + 纳秒，避免碰撞）。
+fn random_token() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{:x}{:x}", std::process::id(), nanos)
 }
 
 fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>) {
@@ -4919,6 +6626,45 @@ impl Render for MainWindow {
                 cx.stop_propagation();
                 cx.notify();
                 return;
+            }
+            // 原版 ServerConfigOptDlg / GroupConfigOptDlg / 删除确认 / 重命名
+            // 都是独立 QDialog：Esc 走 QDialog::keyPressEvent → reject。这里
+            // 合并在同一窗口内，用捕获阶段补回；重名告警是压在上面的
+            // DDialog，先关它。
+            if event.keystroke.key == "escape" {
+                if let Some(DialogKind::ServerConfig(dialog)) = this.dialog.as_mut() {
+                    if dialog.duplicate_alert {
+                        dialog.duplicate_alert = false;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
+                match this.dialog.as_ref() {
+                    Some(DialogKind::ServerConfig(_)) | Some(DialogKind::GroupConfig(_)) => {
+                        this.dialog = None;
+                        this.focus_panel_list_deferred(cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    Some(DialogKind::DeleteItem(_)) => {
+                        this.dialog = None;
+                        this.focus_panel_list_deferred(cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    Some(DialogKind::RenameTab(_)) => {
+                        this.dialog = None;
+                        this.popup_menu = None;
+                        this.focus_active_terminal(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
+                }
             }
             if this.custom_theme.is_some() {
                 let picking = this

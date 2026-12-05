@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T10:49:19+08:00",
+  "updated": "2026-12-05T13:05:15+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -737,7 +737,7 @@
       "id": "T23",
       "title": "远程管理 1:1：分组/搜索/增删改/认证字段/连接命令",
       "milestone": "M6",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T22"
       ],
@@ -761,7 +761,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:46+08:00",
-      "updated": "2026-12-05T10:46:48+08:00"
+      "updated": "2026-12-05T10:58:27+08:00"
     },
     {
       "id": "T24",
