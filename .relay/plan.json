@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T17:14:53+08:00",
+  "updated": "2026-12-05T17:22:28+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -945,7 +945,7 @@
       "id": "T30",
       "title": "构建 6.6.0 deb 并完成安装冒烟",
       "milestone": "M8",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T29"
       ],
