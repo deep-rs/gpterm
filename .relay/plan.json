@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T17:01:40+08:00",
+  "updated": "2026-12-05T17:14:53+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -56,13 +56,13 @@
       "id": "M7",
       "title": "系统集成与扩展功能对齐",
       "acceptance": "DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M8",
       "title": "打包、回归与收尾",
       "acceptance": "6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。",
-      "status": "todo"
+      "status": "active"
     }
   ],
   "tasks": [
@@ -916,7 +916,7 @@
       "id": "T29",
       "title": "桌面集成：.desktop MimeType、DBus service、图标/配色安装",
       "milestone": "M7",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T25"
       ],

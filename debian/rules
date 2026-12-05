@@ -19,10 +19,14 @@ override_dh_auto_install:
 		debian/deepin-terminal/usr/bin/deepin-terminal
 	install -D -m 0644 debian/deepin-terminal.desktop \
 		debian/deepin-terminal/usr/share/applications/deepin-terminal.desktop
+	# 原版只安装 scalable 应用图标；配色/内置图标已通过 include_str!/include_bytes!
+	# 编译进二进制，不再安装无运行时消费者的副本。
 	install -D -m 0644 assets/icons/logo/deepin-terminal.svg \
 		debian/deepin-terminal/usr/share/icons/hicolor/scalable/apps/deepin-terminal.svg
-	install -d debian/deepin-terminal/usr/share/deepin-terminal/color-schemes
-	cp -a assets/color-schemes/. \
-		debian/deepin-terminal/usr/share/deepin-terminal/color-schemes/
-	install -d debian/deepin-terminal/usr/share/deepin-terminal/icons
-	cp -a assets/icons/. debian/deepin-terminal/usr/share/deepin-terminal/icons/
+	# 6.5.22 的 CMake 安装项：DConfig 元数据、日志收集器与调试配置。
+	install -D -m 0644 assets/config/dconfig/org.deepin.terminal.json \
+		debian/deepin-terminal/usr/share/dsg/config/org.deepin.terminal/org.deepin.terminal.json
+	install -D -m 0644 assets/config/debugconfig/org.deepin.terminal.json \
+		debian/deepin-terminal/usr/share/deepin-debug-config/deepin-debug-config.d/org.deepin.terminal.json
+	install -D -m 0644 assets/config/logconfig/org.deepin.terminal.json \
+		debian/deepin-terminal/usr/share/deepin-log-viewer/deepin-log.conf.d/org.deepin.terminal.json

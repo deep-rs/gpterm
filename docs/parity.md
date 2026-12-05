@@ -81,7 +81,7 @@
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | ✅ | T26：按 Qt5 `QCommandLineParser`（`ParseAsCompactedShortOptions`）逐项对齐——选项集合仅 `-w/--work-directory`、`-m/--window-mode`、`-e/--execute`、`-C/--run-script`、`-q/--quake-mode`、`--keep-open`、`-h/--help`、`--help-all`、`-v/--version`；支持 `--name=value`、紧凑短选项（`-mnormal`/`-w/tmp`/`-qe echo`）、重复值 last-wins、值选项无条件吞下一个 token、`--` 终止选项；`-e` 仍按原版 `parseExecutePara` 用精确 token 截取命令并在下一个已知选项处停止，仅首参 `parseNestedQString` 拆分。帮助/版本/错误文案与 Qt zh_CN 输出逐字节一致（除 argv[0]）：`--help`/`--help-all` 退出 0，`-v` 输出 `deepin-terminal 6.6.0`，未知选项/缺值/异常值写 stderr 并退出 1，非法 `-m`/`-m` 缺值打印 help 退出 0（原版 `showHelp` 在 `parser.process` 前）。移除 6.5.22 没有的 `-t/--title` 与 `--workdir` 别名。`-q` 已解析，雷神窗口本身 T27 接入。单测 15 项；Xvfb+隔离 bus 实测 `-e`/`-C`/`--keep-open`/`-w`/URL 转发、非法/未知参数不转发、服务入口不校验 help/m 均建窗 |
-| 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
+| 6.2 | 桌面文件、图标、配色安装 | `src/deepin-terminal.desktop`、`CMakeLists.txt` | `debian/deepin-terminal.desktop`、`debian/rules`、`assets/config/*` | ✅ | T29：桌面文件 1:1 复制 6.5.22——`Exec=deepin-terminal %u`、`TryExec`、`Icon=deepin-terminal`、`Categories=DDE;Utility;System;TerminalEmulator;`、`X-Deepin-Vendor=deepin`、`MimeType=x-scheme-handler/dsg-terminal-exec`、`Actions=new-window;quake-mode;` 及两组 Desktop Action（quake 用 `--quake-mode`），并保留原版全部翻译块。安装落点按原版 CMake：binary→`/usr/bin`、desktop→`/usr/share/applications`、仅 scalable 图标→`/usr/share/icons/hicolor/scalable/apps`、DConfig→`/usr/share/dsg/config/org.deepin.terminal`、debugconfig/logconfig→对应 deepin 目录；配色/内置图标已 `include_str!`/`include_bytes!` 进二进制，删除了无运行时消费者的 `/usr/share/deepin-terminal/{color-schemes,icons}` 安装。`debian/control` 对齐 `Section: utils`、`Architecture: any`、`Depends: expect, zssh`（zssh 拉 lrzsz）。6.5.22 无随包 `.service` 文件，DBus 仍是运行时注册 `com.deepin.terminal.reborn`（T25 对齐），不新增 D-Bus 激活文件。`scripts/check.sh` 新增 desktop/图标/依赖门禁。验证：`update-desktop-database` 后 `xdg-mime query default x-scheme-handler/dsg-terminal-exec` 返回 `deepin-terminal.desktop`；`gio open dsg-terminal-exec://…` 拉起 App 并执行命令（窗口显示 `T29-URL` + Press any keys）；对运行中实例 `gdbus … entry ['-q']` 打开 1600×300 雷神窗。已知差异：6.5.22 的 89MB `deepin-manual` 手册资源未随包（T33 视体积/许可再定） |
 | 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
 | 6.5 | 单测/门禁 `scripts/check.sh` | `tests/` | `scripts/check.sh`、`src/keys.rs` 单测 | ✅ | `bash scripts/check.sh` 通过（版本一致性/产物入库/零警告/单测） |
@@ -119,6 +119,10 @@
    - 未实现多虚拟桌面记忆/切换：原版用 `m_desktopMap` 记录各桌面显隐，并通过 KDE DBus 切到雷神窗所在桌面。
    - 原版 `switchEnableResize` 按鼠标位置决定当次显示是否允许拉伸（不允许时 `setFixedHeight`）；本移植始终可拖高度，但用 `WM_NORMAL_HINTS` 固定宽度并限制 `[185, 主屏*2/3]`，未复刻按鼠标位置临时禁拖。
    - 雷神窗很矮时（最小 185px），设置/远程管理/自定义命令等窗口内叠层对话框沿用原版独立 QDialog 的固定尺寸，会被窗口裁切；原版是独立窗口不受雷神窗高度限制。右键菜单已改为在视口内滚动作为折中（原版 QMenu 是屏幕级弹窗）。
+9. **桌面集成（T29 已知差异）**
+   - 6.5.22 的 89MB `src/assets/deepin-terminal`（deepin-manual 帮助手册图片/视频）未随本包安装；手册入口/内容留 T33 按体积与许可再定。
+   - `debian/deepin-terminal.desktop` 按原版逐字保留 DDE 私有组 `[NewWindow Shortcut Group]`/`[Quake Shortcut Group]`（组名无 `X-` 前缀）；现代 `desktop-file-validate` 会对此报 error，但 DDE 启动器依赖这些组，故不改名。
+   - 不新增 D-Bus `.service` 激活文件：6.5.22 也没有，单实例服务 `com.deepin.terminal.reborn` 由进程启动时注册（T25）。
 
 ## 维护方式
 

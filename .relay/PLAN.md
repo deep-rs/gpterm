@@ -25,11 +25,11 @@
 - [x] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
 - [x] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
 - [x] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
-- [ ] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
+- [x] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
-- 当前里程碑：M7
-- 下一步精确动作：T25/T26/T27/T28 已完成（证据见 HANDOFF-019/020/021/022）。下一步 **M7/T29 桌面集成**：对照 6.5.22 的 debian 打包文件核对 `.desktop`（MimeType、Exec、DBusActivatable）、DBus service、图标/配色安装路径与 postinst/prerm 行为，补 `dsg-terminal-exec://` 协议注册，完成 M7 收口。
+- 当前里程碑：M8
+- 下一步精确动作：T28/T29 已完成（证据见 HANDOFF-022/023），M7 已关闭。下一步 **M8/T30 deb 构建冒烟**：`dpkg-buildpackage -b -uc -us` 构建 6.6.0 deb，核对文件清单（binary/desktop/scalable icon/DConfig/debug/log 配置齐全，target/ 与 debian 中间物不入库），再用临时根安装并冒烟启动；随后 T31 parity 回归、T32 i18n、T33 收尾。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M7）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
@@ -42,7 +42,7 @@
 - [x] T26 CLI 全选项对齐（-w/--work-directory、-m、-C、-q、--keep-open）
 - [x] T27 雷神窗口（Quake mode）对齐
 - [x] T28 编码切换与 sz/rz 上传下载流程
-- [ ] T29 桌面集成：.desktop MimeType、DBus service、图标/配色安装
+- [x] T29 桌面集成：.desktop MimeType、DBus service、图标/配色安装
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
