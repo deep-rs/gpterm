@@ -17,6 +17,7 @@ use alacritty_terminal::vte::ansi::{
 };
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender, unbounded};
+use encoding_rs::{Decoder, Encoding, UTF_8};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
@@ -217,6 +218,9 @@ pub struct MenuContext {
     pub parent_vertical: Option<bool>,
     /// 原版 `Service::isCountEnable()`：未达终端数上限时“新建标签页/分屏”可用。
     pub can_create: bool,
+    /// 雷神窗口不提供全屏/退出全屏项（原版 `addMenuActions` 的
+    /// `!parentMainWindow()->isQuakeMode()` 条件）。
+    pub quake: bool,
 }
 
 impl Default for MenuContext {
@@ -226,6 +230,7 @@ impl Default for MenuContext {
             layer: 1,
             parent_vertical: None,
             can_create: true,
+            quake: false,
         }
     }
 }
@@ -326,6 +331,7 @@ struct MenuParams {
     pane_count: usize,
     can_create: bool,
     fullscreen: bool,
+    quake: bool,
 }
 
 /// 按原版 `TermWidget::addMenuActions`（6.5.22）的顺序与条件生成菜单项：
@@ -414,13 +420,15 @@ fn context_menu_entries(p: &MenuParams) -> Vec<MenuEntry> {
         pending_separator,
     );
     pending_separator = true;
-    let fullscreen_label = if p.fullscreen { "退出全屏" } else { "全屏" };
-    push(
-        &mut items,
-        MenuEntry::new(fullscreen_label, FULLSCREEN),
-        pending_separator,
-    );
-    pending_separator = false;
+    if !p.quake {
+        let fullscreen_label = if p.fullscreen { "退出全屏" } else { "全屏" };
+        push(
+            &mut items,
+            MenuEntry::new(fullscreen_label, FULLSCREEN),
+            pending_separator,
+        );
+        pending_separator = false;
+    }
     push(&mut items, MenuEntry::new("查找", FIND), pending_separator);
     // 原版在“查找”后无条件 addSeparator：无选区时“编码”前也有分隔线。
     pending_separator = true;
@@ -824,6 +832,75 @@ fn hsla_from(rgba_value: [u8; 4]) -> gpui_kit::Hsla {
     .into()
 }
 
+/// 编码名 → `encoding_rs` 编码。`Utils::encodeList()` 里有几个 Qt 名称
+/// 与 WHATWG 标签不同，这里做别名归一；真正不支持的（IBM864/IBM855 等）
+/// 返回 `None`，编码面板按“系统可用列表”过滤。
+pub fn encoding_for_name(name: &str) -> Option<&'static Encoding> {
+    let label = if name.eq_ignore_ascii_case("MAC-CYRILLIC") {
+        "x-mac-cyrillic"
+    } else if name.eq_ignore_ascii_case("x-MacUkraine") {
+        "x-mac-ukrainian"
+    } else {
+        name
+    };
+    Encoding::for_label(label.as_bytes())
+}
+
+/// 编码面板显示的列表：原版顺序中本机解码器支持的项。
+pub fn supported_encodings() -> impl Iterator<Item = &'static str> {
+    crate::plugins::ENCODINGS
+        .iter()
+        .copied()
+        .filter(|name| encoding_for_name(name).is_some())
+}
+
+/// 增量解码（含跨块多字节字符）；非法序列替换为 U+FFFD。
+fn decode_chunk(decoder: &mut Decoder, bytes: &[u8]) -> Vec<u8> {
+    let mut out = String::with_capacity(bytes.len() * 3 + 16);
+    let mut read = 0;
+    while read < bytes.len() {
+        let (result, consumed, _) = decoder.decode_to_string(&bytes[read..], &mut out, false);
+        read += consumed;
+        match result {
+            encoding_rs::CoderResult::InputEmpty => break,
+            encoding_rs::CoderResult::OutputFull => {
+                out.reserve((bytes.len() - read).max(16));
+            }
+        }
+    }
+    out.into_bytes()
+}
+
+/// 输入文本按编码转字节；UTF-8 直接透传。
+fn encode_text(encoding: &'static Encoding, text: &str) -> Vec<u8> {
+    if encoding == UTF_8 {
+        text.as_bytes().to_vec()
+    } else {
+        encoding.encode(text).0.into_owned()
+    }
+}
+
+/// 原版下载输入提示（`read -e -a files -p "<path>: "` + 回车）。
+const DOWNLOAD_PROMPT: &str = "read -e -a files -p \"请输入下载文件的路径: \"\n";
+
+/// 原版上传命令：`sz <file1> <file2> `（每个路径后带空格，无引号）。
+fn upload_command(files: &[std::path::PathBuf]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut command = String::from("sz ");
+    for file in files {
+        command.push_str(&file.to_string_lossy());
+        command.push(' ');
+    }
+    Some(command)
+}
+
+/// 原版 `executeDownloadFile`：cd 到下载目录后执行 `rz -be`。
+fn download_finish_commands(dir: &str) -> (String, &'static str) {
+    (format!("cd {dir}"), "\r\nrz -be")
+}
+
 pub struct Terminal {
     term: Term<Listener>,
     parser: Processor,
@@ -900,9 +977,17 @@ pub struct Terminal {
     /// 原版 `setBackspaceMode`/`setDeleteMode` 解析出的字节序列。
     backspace_seq: Vec<u8>,
     delete_seq: Vec<u8>,
-    /// 原版 `setRemoteEncode` 记录的远程编码名（T28 接入解码器后用于
-    /// 切换 UTF-8/GBK 等；T23 只保存并随会话生命周期保留）。
+    /// 原版 `setRemoteEncode` 记录的远程编码名。
     remote_encoding: String,
+    /// 原版 `m_encode`：本地终端编码，默认 UTF-8。
+    local_encoding: String,
+    /// 增量解码器：PTY 输出按当前编码转成 UTF-8 后交给 alacritty。
+    /// 多字节字符可能跨 read 边界，必须保留解码状态。
+    decoder: Decoder,
+    /// 原版 `m_enterSzCommand`：下载时等待用户输入远端文件路径。
+    enter_sz_command: bool,
+    /// 下载目录（原版 `MainWindow::downloadFilePath`，按当前终端保存即可）。
+    download_dir: Option<String>,
     /// 原版 `initTabTitle` 的全局会话编号（`%#`）：每个终端创建时自增。
     pub session_number: u32,
     /// 标签重命名后的本终端格式（原版 `renameTabFormat` 的 `isGlobal=false`）。
@@ -1082,7 +1167,11 @@ impl Terminal {
             // m_deleteMode=Escape_Sequeue（termwidget.h）。
             backspace_seq: vec![0x7f],
             delete_seq: b"\x1b[3~".to_vec(),
-            remote_encoding: String::new(),
+            remote_encoding: "UTF-8".to_string(),
+            local_encoding: "UTF-8".to_string(),
+            decoder: UTF_8.new_decoder(),
+            enter_sz_command: false,
+            download_dir: None,
             session_number: next_session_number(),
             custom_tab_title_format: None,
             custom_remote_tab_title_format: None,
@@ -1110,7 +1199,7 @@ impl Terminal {
         // payload 里已带 `exit`，脚本跑完即触发自动关闭。
         if let Some(script) = script {
             let payload = exit_policy.script_payload(&script);
-            this.write(payload.as_bytes());
+            this.write_text(&payload);
         }
         this.focus_handle.focus(window, cx);
         Ok(this)
@@ -1222,7 +1311,10 @@ impl Terminal {
 
     fn process(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if !bytes.is_empty() {
-            self.parser.advance(&mut self.term, bytes);
+            let decoded = self.decode_output(bytes);
+            if !decoded.is_empty() {
+                self.parser.advance(&mut self.term, &decoded);
+            }
         }
         let notices = match self.listener.0.lock() {
             Ok(mut notices) => std::mem::take(&mut *notices),
@@ -1273,7 +1365,7 @@ impl Terminal {
                     });
                     self.write(value.as_bytes());
                 }
-                Notice::PtyWrite(text) => self.write(text.as_bytes()),
+                Notice::PtyWrite(text) => self.write_text(&text),
                 Notice::Bell => {
                     self.title = format!("🔔 {}", self.display_title());
                 }
@@ -1449,6 +1541,11 @@ impl Terminal {
     pub fn set_remote_server(&mut self, user: &str, host: &str, cx: &mut Context<Self>) {
         self.remote = true;
         self.remote_tab_args = Some((user.to_string(), host.to_string()));
+        // 连接远端后显示编码改用 m_remoteEncode（默认 UTF-8，随后由
+        // `set_remote_encoding` 换成服务器配置里的编码）。
+        self.decoder = encoding_for_name(&self.remote_encoding)
+            .unwrap_or(UTF_8)
+            .new_decoder();
         cx.notify();
     }
 
@@ -1517,7 +1614,7 @@ impl Terminal {
         if tail.contains("password:") || tail.contains("enter passphrase for key") {
             if let Some(password) = self.remote_password.clone() {
                 if !password.is_empty() {
-                    self.write(password.as_bytes());
+                    self.write_text(&password);
                     self.write(b"\r");
                 }
             }
@@ -1544,7 +1641,7 @@ impl Terminal {
 
     /// 原版 `sendText`：把文本直接写入 pty（连接命令/自定义命令使用）。
     pub fn send_text(&mut self, text: &str) {
-        self.write(text.as_bytes());
+        self.write_text(text);
     }
 
     /// 原版 `pressCtrlU`：清空当前输入行。
@@ -1562,12 +1659,106 @@ impl Terminal {
     /// 原版 `setRemoteEncode`：记录服务器配置里的编码名。
     pub fn set_remote_encoding(&mut self, encoding: &str) {
         self.remote_encoding = encoding.to_string();
+        if self.remote {
+            self.decoder = encoding_for_name(encoding).unwrap_or(UTF_8).new_decoder();
+        }
     }
 
-    /// 当前远程编码（未连接远程时为空）。T28 的编码菜单读取它。
-    #[allow(dead_code)]
-    pub fn remote_encoding(&self) -> &str {
-        &self.remote_encoding
+    /// 当前编码名：本地读 `m_encode`，远程读 `m_remoteEncode`。
+    pub fn current_encoding(&self) -> &str {
+        if self.remote {
+            &self.remote_encoding
+        } else {
+            &self.local_encoding
+        }
+    }
+
+    /// 原版 `TermWidget::selectEncode`：切换当前终端的显示/输入编码。
+    pub fn select_encoding(&mut self, encoding: &str, cx: &mut Context<Self>) {
+        let resolved = encoding_for_name(encoding);
+        if self.remote {
+            self.remote_encoding = encoding.to_string();
+        } else {
+            self.local_encoding = encoding.to_string();
+        }
+        self.decoder = resolved.unwrap_or(UTF_8).new_decoder();
+        cx.notify();
+    }
+
+    /// 原版 `m_enterSzCommand` 的下载输入阶段：向远端 shell 输入读取文件
+    /// 路径的命令，等待用户回车后执行 sz/rz 流程。
+    pub fn begin_download_prompt(&mut self, download_dir: &str) {
+        self.write_text(DOWNLOAD_PROMPT);
+        self.enter_sz_command = true;
+        self.download_dir = Some(download_dir.to_string());
+    }
+
+    /// 原版右键“上传文件”：Ctrl+@ 切到本地侧后发送 `sz <文件...>`。
+    pub fn remote_upload(&mut self, files: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let Some(command) = upload_command(files) else {
+            return;
+        };
+        self.write(b"\x00");
+        cx.spawn(move |weak: gpui_kit::WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let _ = weak.update(&mut cx, |this, _| {
+                    this.write_text(&command);
+                    this.write(b"\n");
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 下载回车后的收尾（原版 `executeDownloadFile`）：
+    /// `\r\n` → 等 1s → Ctrl+@（zssh 切本地）→ 等 100ms → `cd 目录` →
+    /// `\r\nrz -be`。定时任务持有弱引用，终端关闭后自然停止。
+    fn schedule_download_finish(&mut self, dir: String, cx: &mut Context<Self>) {
+        cx.spawn(move |weak: gpui_kit::WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1000))
+                    .await;
+                if weak.update(&mut cx, |this, _| this.write(b"\x00")).is_err() {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let _ = weak.update(&mut cx, |this, _| {
+                    let (cd, rz) = download_finish_commands(&dir);
+                    this.write_text(&cd);
+                    this.write_text(rz);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 当前编码（未支持的名称按 UTF-8 处理，与原版找不到 codec 时回退默认一致）。
+    fn active_encoding(&self) -> &'static Encoding {
+        encoding_for_name(self.current_encoding()).unwrap_or(UTF_8)
+    }
+
+    /// PTY 输出按当前编码增量转 UTF-8。`Decoder` 保留跨 read 的半截多字节
+    /// 字符；非法序列按 REPLACEMENT CHARACTER 处理。
+    fn decode_output(&mut self, bytes: &[u8]) -> Vec<u8> {
+        decode_chunk(&mut self.decoder, bytes)
+    }
+
+    /// 用户输入/粘贴按当前编码写回 PTY（原版 `QTextCodec::fromUnicode`）。
+    fn encode_input(&self, text: &str) -> Vec<u8> {
+        encode_text(self.active_encoding(), text)
+    }
+
+    fn write_text(&mut self, text: &str) {
+        let bytes = self.encode_input(text);
+        self.write(&bytes);
     }
 
     /// 从 pty 的 termios 读取 VERASE（原版 `getErase()`）。
@@ -1768,9 +1959,9 @@ impl Terminal {
 
     fn paste_text(&mut self, text: &str) {
         if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
-            self.write(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+            self.write_text(&format!("\x1b[200~{text}\x1b[201~"));
         } else {
-            self.write(text.as_bytes());
+            self.write_text(text);
         }
     }
 
@@ -1916,6 +2107,32 @@ impl Terminal {
             // Session::finished → onTermClosed）。
             self.action(TerminalAction::ClosePane, window, cx);
             return;
+        }
+
+        // 原版 `MainWindow::eventFilter` 的下载输入拦截：用户按回车后先注入
+        // `sz "${files[@]}"` 触发远端发送，再走 Ctrl+@/cd/rz 的本地接收流程。
+        if self.enter_sz_command {
+            let enter = keystroke.key.eq_ignore_ascii_case("enter")
+                || keystroke.key.eq_ignore_ascii_case("return");
+            if enter {
+                self.enter_sz_command = false;
+                let dir = self.download_dir.take().unwrap_or_default();
+                self.write_text("\nsz \"${files[@]}\"");
+                self.write(b"\r");
+                self.write(b"\r\n");
+                self.schedule_download_finish(dir, cx);
+                return;
+            }
+            // 原版：Ctrl+C / Ctrl+D 取消等待下载输入，按键本身继续送给终端。
+            if keystroke.modifiers.control
+                && !keystroke.modifiers.shift
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform
+                && matches!(keystroke.key.to_ascii_lowercase().as_str(), "c" | "d")
+            {
+                self.enter_sz_command = false;
+                self.download_dir = None;
+            }
         }
 
         // 原版内置 QShortcut（MainWindow::QKEYSEQUENCE_*_BUILTIN），不可改键：
@@ -2118,6 +2335,12 @@ impl Terminal {
         };
         let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
         if let Some(bytes) = keys::encode_with_mode(&key, mods, app_cursor) {
+            // 非 UTF-8 编码下把可打印字符按当前编码写回（原版 setTextCodec
+            // 同时作用于输入方向）；控制序列是 ASCII，转码后保持不变。
+            let bytes = match std::str::from_utf8(&bytes) {
+                Ok(text) if self.active_encoding() != UTF_8 => self.encode_input(text),
+                _ => bytes,
+            };
             self.write(&bytes);
             // 原版“按键滚动”：按键送到终端后回到最新输出（修饰键除外）。
             if self.settings.scroll_on_key {
@@ -2417,6 +2640,7 @@ impl Terminal {
             pane_count: context.pane_count,
             can_create: context.can_create,
             fullscreen: window.is_fullscreen(),
+            quake: context.quake,
         }
     }
 
@@ -3421,6 +3645,7 @@ mod context_menu_tests {
             pane_count: 1,
             can_create: true,
             fullscreen: false,
+            quake: false,
         }
     }
 
@@ -3541,6 +3766,17 @@ mod context_menu_tests {
         let entries = context_menu_entries(&params);
         assert_eq!(entries[0].label, "发送邮件到...");
         assert_eq!(entries[1].label, "复制邮箱地址");
+    }
+
+    #[test]
+    fn quake_menu_hides_fullscreen_entry() {
+        let mut params = base_params();
+        params.quake = true;
+        let names = labels(&context_menu_entries(&params));
+        assert!(!names.contains(&"全屏"));
+        assert!(!names.contains(&"退出全屏"));
+        assert!(names.contains(&"编码"));
+        assert!(names.contains(&"设置"));
     }
 
     #[test]
@@ -3695,5 +3931,69 @@ mod context_menu_tests {
             Some("https://stackoverflow.com/search?q=x")
         );
         assert_eq!(search_engine_url(menu_action::COPY, "x"), None);
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::{decode_chunk, encode_text, encoding_for_name, supported_encodings};
+    use encoding_rs::{GBK, UTF_8};
+
+    #[test]
+    fn gbk_decoding_is_incremental_across_read_boundaries() {
+        let mut decoder = GBK.new_decoder();
+        // “你” = C4 E3，“好” = BA C3；先喂半个字符。
+        assert!(decode_chunk(&mut decoder, &[0xC4]).is_empty());
+        let rest = decode_chunk(&mut decoder, &[0xE3, 0xBA, 0xC3]);
+        assert_eq!(String::from_utf8(rest).unwrap(), "你好");
+    }
+
+    #[test]
+    fn gbk_input_is_encoded_for_pty() {
+        assert_eq!(encode_text(GBK, "你好"), vec![0xC4, 0xE3, 0xBA, 0xC3]);
+        // ASCII/控制序列在单字节兼容编码下不变。
+        assert_eq!(encode_text(GBK, "ls\r\n"), b"ls\r\n".to_vec());
+    }
+
+    #[test]
+    fn utf8_passthrough_and_invalid_sequences_are_replaced() {
+        let mut decoder = UTF_8.new_decoder();
+        assert_eq!(
+            String::from_utf8(decode_chunk(&mut decoder, "中文".as_bytes())).unwrap(),
+            "中文"
+        );
+        let replaced = String::from_utf8(decode_chunk(&mut decoder, &[0xFF])).unwrap();
+        assert!(replaced.contains('\u{FFFD}'));
+        assert_eq!(encode_text(UTF_8, "中文"), "中文".as_bytes().to_vec());
+    }
+
+    #[test]
+    fn sz_rz_commands_match_original_strings() {
+        use std::path::PathBuf;
+        assert_eq!(super::DOWNLOAD_PROMPT, "read -e -a files -p \"请输入下载文件的路径: \"\n");
+        assert_eq!(
+            super::upload_command(&[PathBuf::from("/tmp/a b"), PathBuf::from("/tmp/c")]),
+            Some("sz /tmp/a b /tmp/c ".to_string())
+        );
+        assert_eq!(super::upload_command(&[]), None);
+        let (cd, rz) = super::download_finish_commands("/tmp/dl");
+        assert_eq!(cd, "cd /tmp/dl");
+        assert_eq!(rz, "\r\nrz -be");
+    }
+
+    #[test]
+    fn encoding_names_cover_original_list_and_aliases() {
+        assert!(encoding_for_name("UTF-8").is_some());
+        assert!(encoding_for_name("GBK").is_some());
+        // GB2312 在 WHATWG 中由 GBK 超集处理。
+        assert!(encoding_for_name("GB2312").is_some());
+        assert!(encoding_for_name("MAC-CYRILLIC").is_some());
+        assert!(encoding_for_name("x-MacUkraine").is_some());
+        // Qt 列表里有、encoding_rs 不支持的编码不进入面板。
+        assert!(encoding_for_name("IBM864").is_none());
+        let names: Vec<_> = supported_encodings().collect();
+        assert_eq!(names.first(), Some(&"UTF-8"));
+        assert!(names.contains(&"GBK"));
+        assert!(!names.contains(&"IBM864"));
     }
 }

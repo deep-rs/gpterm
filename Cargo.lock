@@ -1211,6 +1211,7 @@ dependencies = [
  "async-channel",
  "dirs 6.0.0",
  "dtk-gpui",
+ "encoding_rs",
  "gpui-kit",
  "libc",
  "log",

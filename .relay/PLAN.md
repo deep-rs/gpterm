@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M7
-- 下一步精确动作：T25/T26/T27 已完成（证据见 HANDOFF-019/020/021）。下一步 **M7/T28 编码切换与 sz/rz 上传下载**：对齐原版 `encodeplugin/encodepanelplugin.cpp` 的编码面板（GBK/UTF-8/GB18030 等列表、当前编码勾选、切换终端编码）与上传/下载（远端 SSH 会话检测、`sz`/`rz` 命令、文件选择框、进度/结果提示），再进入 T29 桌面集成。
+- 下一步精确动作：T25/T26/T27/T28 已完成（证据见 HANDOFF-019/020/021/022）。下一步 **M7/T29 桌面集成**：对照 6.5.22 的 debian 打包文件核对 `.desktop`（MimeType、Exec、DBusActivatable）、DBus service、图标/配色安装路径与 postinst/prerm 行为，补 `dsg-terminal-exec://` 协议注册，完成 M7 收口。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M7）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
@@ -41,7 +41,7 @@
 - [x] T25 DBus 单实例、参数转发与 dsg-terminal-exec:// 协议
 - [x] T26 CLI 全选项对齐（-w/--work-directory、-m、-C、-q、--keep-open）
 - [x] T27 雷神窗口（Quake mode）对齐
-- [ ] T28 编码切换与 sz/rz 上传下载流程
+- [x] T28 编码切换与 sz/rz 上传下载流程
 - [ ] T29 桌面集成：.desktop MimeType、DBus service、图标/配色安装
 
 ## 决策与死路（追加式）

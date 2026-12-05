@@ -17,6 +17,8 @@ use crate::shortcuts;
 
 /// 原版 `RightPanel::setFixedWidth(260)`。
 pub const PANEL_WIDTH: f64 = 260.0;
+/// 原版 `LISTMINHEIGHT`（`common/utils.h`）：雷神窗显示编码/查找等面板前的最小高度。
+pub const LIST_MIN_HEIGHT: f64 = 222.0;
 /// `RightPanel::showAnim/hideAnim`：250ms `QEasingCurve::OutQuad`。
 pub const PANEL_ANIM_MS: u64 = 250;
 /// `RemoteManagementTopPanel`/`CustomCommandTopPanel`：页内切换 300ms。
@@ -270,6 +272,7 @@ pub fn delete_dialog_text(plugin: PluginKind, kind: ItemKind, name: &str) -> (&'
             match plugin {
                 PluginKind::Remote => "删除服务器",
                 PluginKind::Commands => "删除自定义命令",
+                PluginKind::Encoding => "",
             },
             format!("您确定要删除 {name} 吗？"),
         ),
@@ -337,11 +340,13 @@ pub fn validate_command(
     None
 }
 
-/// 右侧插件类型（原版 `PLUGIN_TYPE_REMOTEMANAGEMENT` / `PLUGIN_TYPE_CUSTOMCOMMAND`）。
+/// 右侧插件类型（原版 `PLUGIN_TYPE_REMOTEMANAGEMENT` / `PLUGIN_TYPE_CUSTOMCOMMAND` /
+/// `PLUGIN_TYPE_ENCODING`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginKind {
     Remote,
     Commands,
+    Encoding,
 }
 
 impl PluginKind {
@@ -350,6 +355,7 @@ impl PluginKind {
         match self {
             PluginKind::Remote => "未添加服务器",
             PluginKind::Commands => "未添加自定义命令",
+            PluginKind::Encoding => "",
         }
     }
 }

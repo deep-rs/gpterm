@@ -1800,6 +1800,20 @@ impl MainWindow {
 
     fn sync_tab_state(&mut self, cx: &mut Context<Self>) {
         self.sync_menu_context(cx);
+        // 原版 `Service::currentTermChange`：编码面板显示时切换终端，
+        // 勾选/焦点跟随新终端的当前编码。
+        if self
+            .plugin_panel
+            .as_ref()
+            .is_some_and(|panel| panel.kind == PluginKind::Encoding)
+        {
+            let labels: Vec<&'static str> = crate::terminal::supported_encodings().collect();
+            if let Some(index) = self.active_encoding_index(&labels, cx) {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(index);
+                }
+            }
+        }
         let items: Vec<TabItem> = self
             .tabs
             .iter()
@@ -1830,6 +1844,7 @@ impl MainWindow {
                 None,
                 pane_count,
                 can_create,
+                self.quake_mode,
                 &self.menu_contexts,
                 &mut live,
             );
@@ -2381,13 +2396,24 @@ impl MainWindow {
             // 编码面板与 sz/rz 传输是 M7 的范围：右键菜单入口先与原版一致，
             // 点击给出明确反馈而不是静默无响应。
             TerminalAction::OpenEncoding => {
-                self_alert(self, "编码切换功能尚未实现", cx);
+                // 原版 showPluginChanged：雷神窗太矮时先扩到 LISTMINHEIGHT(222)
+                // 再显示编码面板，避免列表不可用。
+                if self.quake_mode {
+                    let bounds = window.bounds();
+                    if bounds.size.height.as_f32() < plugins::LIST_MIN_HEIGHT as f32 {
+                        window.resize(gpui_kit::size(
+                            bounds.size.width,
+                            px(plugins::LIST_MIN_HEIGHT as f32),
+                        ));
+                    }
+                }
+                self.show_plugin(PluginKind::Encoding, true, window, cx);
             }
             TerminalAction::UploadFile => {
-                self_alert(self, "远程文件上传功能尚未实现", cx);
+                self.open_upload_dialog(window, cx);
             }
             TerminalAction::DownloadFile => {
-                self_alert(self, "远程文件下载功能尚未实现", cx);
+                self.open_download_dialog(window, cx);
             }
             TerminalAction::OpenSettings => {
                 self.open_settings_dialog(window, cx);
@@ -2538,6 +2564,7 @@ impl MainWindow {
             PanelPage::Manage => match kind {
                 PluginKind::Remote => true,
                 PluginKind::Commands => self.commands.commands.len() >= 2,
+                PluginKind::Encoding => false,
             },
             PanelPage::Group { name } => self.servers.group_server_count(name) >= 2,
             PanelPage::Search { .. } => false,
@@ -2592,7 +2619,17 @@ impl MainWindow {
                 });
             }
         }
-        if focus_panel && self.panel_search_visible(kind) {
+        if kind == PluginKind::Encoding {
+            // 原版 `setCurrentTermEncode`：打开时勾选当前终端编码并聚焦列表。
+            let labels: Vec<&'static str> = crate::terminal::supported_encodings().collect();
+            let current = self.active_encoding_index(&labels, cx).unwrap_or(0);
+            if let Some(panel) = self.plugin_panel.as_mut() {
+                panel.selected = (!labels.is_empty()).then_some(current);
+            }
+        }
+        if focus_panel && kind == PluginKind::Encoding {
+            self.focus_panel_list_deferred(cx);
+        } else if focus_panel && self.panel_search_visible(kind) {
             let search = self.panel_search.clone();
             self.focus_input_deferred(search, cx);
         } else {
@@ -2859,6 +2896,7 @@ impl MainWindow {
         match (&panel.page, panel.kind) {
             (PanelPage::Manage, PluginKind::Remote) => plugins::remote_manage_items(&self.servers),
             (PanelPage::Manage, PluginKind::Commands) => plugins::command_items(&self.commands),
+            (PanelPage::Manage, PluginKind::Encoding) => Vec::new(),
             (PanelPage::Group { name }, _) => plugins::remote_group_items(&self.servers, name),
             (PanelPage::Search { filter, group }, PluginKind::Remote) => {
                 plugins::remote_search_items(&self.servers, filter, group.as_deref())
@@ -2866,6 +2904,7 @@ impl MainWindow {
             (PanelPage::Search { filter, .. }, PluginKind::Commands) => {
                 plugins::command_search_items(&self.commands, filter)
             }
+            (PanelPage::Search { .. }, PluginKind::Encoding) => Vec::new(),
         }
     }
 
@@ -2878,13 +2917,17 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let kind = match self.plugin_panel.as_ref() {
+            Some(panel) if !panel.closing => panel.kind,
+            _ => return,
+        };
+        if kind == PluginKind::Encoding {
+            self.encoding_panel_key(event, window, cx);
+            return;
+        }
         let Some(panel) = self.plugin_panel.as_ref() else {
             return;
         };
-        if panel.closing {
-            return;
-        }
-        let kind = panel.kind;
         let selected = panel.selected.unwrap_or(0);
         let items = self.panel_items_for_page();
         if items.is_empty() {
@@ -2972,11 +3015,144 @@ impl MainWindow {
                     (PluginKind::Commands, _, _) => {
                         self.execute_command(&item.title, window, cx);
                     }
+                    (PluginKind::Encoding, _, _) => {}
                 }
             }
             _ => return,
         }
         cx.notify();
+    }
+
+    /// 当前活动终端的编码在面板列表中的下标。
+    fn active_encoding_index(&self, labels: &[&str], cx: &App) -> Option<usize> {
+        let term = self.active_terminal()?;
+        let current = term.read(cx).current_encoding().to_string();
+        labels
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(&current))
+    }
+
+    /// 原版 `EncodeListView::onListViewClicked`：切换当前终端编码。
+    fn apply_encoding(&mut self, encoding: &str, cx: &mut Context<Self>) {
+        let Some(term) = self.active_terminal() else {
+            return;
+        };
+        term.update(cx, |term, cx| term.select_encoding(encoding, cx));
+        cx.notify();
+    }
+
+    /// 编码面板键盘：Up/Down/Home/End 移动，Enter/Space 应用（原版 DListView）。
+    fn encoding_panel_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let labels: Vec<&'static str> = crate::terminal::supported_encodings().collect();
+        if labels.is_empty() {
+            return;
+        }
+        let last = labels.len() - 1;
+        let current = self
+            .active_encoding_index(&labels, cx)
+            .unwrap_or(0);
+        let selected = self
+            .plugin_panel
+            .as_ref()
+            .and_then(|panel| panel.selected)
+            .unwrap_or(current)
+            .min(last);
+        match event.keystroke.key.as_str() {
+            "up" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(selected.saturating_sub(1));
+                }
+            }
+            "down" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some((selected + 1).min(last));
+                }
+            }
+            "home" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(0);
+                }
+            }
+            "end" => {
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(last);
+                }
+            }
+            "enter" | "space" => {
+                self.apply_encoding(labels[selected], cx);
+                if let Some(panel) = self.plugin_panel.as_mut() {
+                    panel.selected = Some(selected);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// 原版 `MainWindow::remoteUploadFile()`：选择本地文件后发送
+    /// `sz <文件...>`（仅远端会话可触发，菜单已按 remote 过滤）。
+    fn open_upload_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(term) = self.active_terminal() else {
+            return;
+        };
+        if !term.read(cx).is_remote() {
+            return;
+        }
+        let task = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(SharedString::from("选择要上传的文件")),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    let Some(term) = this.active_terminal() else {
+                        return;
+                    };
+                    term.update(cx, |term, cx| term.remote_upload(&paths, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 原版 `MainWindow::remoteDownloadFile()`：选择本地保存目录后，在远端
+    /// shell 输入 `read ...` 等待用户输入要下载的远端路径。
+    fn open_download_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(term) = self.active_terminal() else {
+            return;
+        };
+        if !term.read(cx).is_remote() {
+            return;
+        }
+        let task = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("选择下载文件的保存目录")),
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = task.await else {
+                return;
+            };
+            let Some(dir) = paths.first() else {
+                return;
+            };
+            let dir = dir.to_string_lossy().to_string();
+            let _ = weak.update(cx, |this, cx| {
+                let Some(term) = this.active_terminal() else {
+                    return;
+                };
+                term.update(cx, |term, _| term.begin_download_prompt(&dir));
+            });
+        })
+        .detach();
     }
 
     /// 打开服务器添加/编辑对话框（原版 `ServerConfigOptDlg`）。
@@ -3436,6 +3612,7 @@ impl MainWindow {
                         .update(cx, |state, cx| state.set_value("", window, cx));
                 }
             }
+            (PluginKind::Encoding, _) => {}
         }
         self.dialog = None;
         // 分组页被清空时退回上一页（原版 GroupPanel::onRefreshList）。
@@ -3685,11 +3862,132 @@ impl MainWindow {
     /// 右侧插件面板（原版 `RightPanel` + `RemoteManagementTopPanel` /
     /// `CustomCommandTopPanel`）：260px 覆盖在终端区右侧，250ms OutQuad 滑入；
     /// 页内切换 300ms（旧页往左/右移出、新页从另一侧进入）。
+    /// 原版 `EncodePanel`：260px 右侧面板，220×60 圆角条目、右侧对勾。
+    fn render_encoding_panel(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.plugin_panel.as_ref() else {
+            return div().into_any_element();
+        };
+        let enter_seq = panel.enter_seq;
+        let close_seq = panel.close_seq;
+        let closing = panel.closing;
+        let selected = panel.selected;
+        let p = cx.dtk_palette().clone();
+        let width = plugins::PANEL_WIDTH as f32;
+        let compact = matches!(cx.dtk_theme().size_mode(), SizeMode::Compact);
+        let item_height = if compact { 50.0 } else { 60.0 };
+        let labels: Vec<&'static str> = crate::terminal::supported_encodings().collect();
+        let current = self.active_encoding_index(&labels, cx);
+        let selected = selected
+            .or(current)
+            .unwrap_or(0)
+            .min(labels.len().saturating_sub(1));
+        let item_bg = p.item_background().to_hsla();
+        let hover_bg = p.obvious_background().to_hsla();
+        let highlight = p.highlight().to_hsla();
+        let mut column = div().flex().flex_col().w_full();
+        for (index, label) in labels.iter().enumerate() {
+            let checked = current == Some(index);
+            let active = selected == index && !labels.is_empty();
+            let weak = cx.weak_entity();
+            let focus = self.panel_list_focus.clone();
+            let name = *label;
+            let text = SharedString::from(*label);
+            column = column.child(
+                div()
+                    .id(("encoding-item", index))
+                    .w(px(plugins::ITEM_WIDTH as f32))
+                    .h(px(item_height))
+                    .flex()
+                    .items_center()
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(item_bg)
+                    .hover(move |style| style.bg(hover_bg))
+                    .when(active, move |row| row.border_2().border_color(highlight))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        let _ = weak.update(cx, |this, cx| {
+                            if let Some(panel) = this.plugin_panel.as_mut() {
+                                panel.selected = Some(index);
+                            }
+                            this.apply_encoding(name, cx);
+                        });
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(if compact { 14. } else { 15. }))
+                            .text_color(p.text().to_hsla())
+                            .text_ellipsis()
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .text_size(px(16.))
+                            .text_color(highlight)
+                            .child(if checked { "✓" } else { "" }),
+                    ),
+            );
+        }
+        let list = div()
+            .id(("panel-encoding-list", enter_seq))
+            .track_focus(&self.panel_list_focus)
+            .focusable()
+            .flex_1()
+            .min_h(px(0.))
+            .w_full()
+            .overflow_y_scroll()
+            .p(px(10.))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.panel_list_key(event, window, cx);
+            }))
+            .child(column);
+        let body = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.base().to_hsla())
+            .child(list);
+        let layer = div()
+            .id(("encoding-panel", enter_seq))
+            .occlude()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(px(width))
+            .child(body);
+        if closing {
+            layer
+                .with_animation(
+                    ("panel-slide-out", close_seq),
+                    Animation::new(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.right(px(-width * t)),
+                )
+                .into_any_element()
+        } else {
+            layer
+                .with_animation(
+                    ("panel-slide-in", enter_seq),
+                    Animation::new(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.right(px(-width * (1.0 - t))),
+                )
+                .into_any_element()
+        }
+    }
+
     fn render_plugin_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(panel) = self.plugin_panel.as_ref() else {
             return div().into_any_element();
         };
         let kind = panel.kind;
+        if kind == PluginKind::Encoding {
+            return self.render_encoding_panel(window, cx);
+        }
         let page = panel.page.clone();
         let prev_page = panel.prev_page.clone();
         let page_seq = panel.page_seq;
@@ -3838,6 +4136,7 @@ impl MainWindow {
         let items = match kind {
             PluginKind::Remote => plugins::remote_manage_items(&self.servers),
             PluginKind::Commands => plugins::command_items(&self.commands),
+            PluginKind::Encoding => Vec::new(),
         };
         let mut page = div()
             .flex()
@@ -3862,6 +4161,7 @@ impl MainWindow {
             let list_id = match kind {
                 PluginKind::Remote => "panel-remote-list",
                 PluginKind::Commands => "panel-command-list",
+                PluginKind::Encoding => "panel-encoding-list",
             };
             let mut column = div()
                 .flex()
@@ -3940,6 +4240,7 @@ impl MainWindow {
                     )
                     .into_any_element()
             }
+            PluginKind::Encoding => div().into_any_element(),
         };
         page.child(buttons).into_any_element()
     }
@@ -3990,6 +4291,7 @@ impl MainWindow {
         let items = match kind {
             PluginKind::Remote => plugins::remote_search_items(&self.servers, filter, group),
             PluginKind::Commands => plugins::command_search_items(&self.commands, filter),
+            PluginKind::Encoding => Vec::new(),
         };
         let p = cx.dtk_palette().clone();
         let label_color = plugins::search_label_color(cx.dtk_is_dark());
@@ -4051,6 +4353,7 @@ impl MainWindow {
         let list_id = match kind {
             PluginKind::Remote => "panel-remote-search-list",
             PluginKind::Commands => "panel-command-search-list",
+            PluginKind::Encoding => "panel-encoding-search-list",
         };
         let mut column = div()
             .flex()
@@ -4238,6 +4541,9 @@ impl MainWindow {
                 PluginKind::Commands => {
                     crate::icons::panel_item_icon("dt_command", cx.dtk_is_dark(), 44., window)
                 }
+                PluginKind::Encoding => {
+                    crate::icons::panel_item_icon("dt_command", cx.dtk_is_dark(), 44., window)
+                }
             },
         };
         let hover_bg = p.obvious_background().to_hsla();
@@ -4298,6 +4604,7 @@ impl MainWindow {
                             PluginKind::Remote => {
                                 this.connect_server(&body_title, window, cx);
                             }
+                            PluginKind::Encoding => {}
                         }
                     });
                 });
@@ -6883,6 +7190,7 @@ fn sync_node_menu_context(
     parent_vertical: Option<bool>,
     pane_count: usize,
     can_create: bool,
+    quake: bool,
     contexts: &std::collections::HashMap<usize, Rc<std::cell::Cell<MenuContext>>>,
     live: &mut Vec<usize>,
 ) {
@@ -6894,6 +7202,7 @@ fn sync_node_menu_context(
                 layer,
                 parent_vertical: if layer == 2 { parent_vertical } else { None },
                 can_create,
+                quake,
             });
         }
         return;
@@ -6905,6 +7214,7 @@ fn sync_node_menu_context(
             Some(node.vertical),
             pane_count,
             can_create,
+            quake,
             contexts,
             live,
         );
