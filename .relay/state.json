@@ -1,259 +1,291 @@
 {
- "version": 1,
- "project": "deepin-terminal",
- "created": "2026-12-03T14:39:09+08:00",
- "updated": "2026-12-04T11:19:52+08:00",
- "status": "active",
- "strict_stop": true,
- "auto_relay": true,
- "auto_relay_delay": 2,
- "pending_auto_relay": false,
- "current_milestone": "M5",
- "sessions": [
-  {
-   "n": 1,
-   "session_id": "sess_4dd6e03f-9510-40eb-a77b-06eaef883842",
-   "started": "2026-12-03T14:48:03+08:00",
-   "ended": "2026-12-03T14:48:03+08:00",
-   "handoff": ".relay/journal/HANDOFF-001.md",
-   "status": "done"
-  },
-  {
-   "n": 2,
-   "session_id": "sess_de11347c-886c-45d2-9322-dde05838064f",
-   "started": "2026-12-03T14:50:36+08:00",
-   "ended": "2026-12-03T17:06:27+08:00",
-   "handoff": ".relay/journal/HANDOFF-002.md",
-   "status": "done"
-  },
-  {
-   "n": 3,
-   "session_id": "sess_64c93842-cd43-48ae-99f0-22db380fea1c",
-   "started": "2026-12-03T14:52:24+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 4,
-   "session_id": "sess_933df8aa-0a35-482a-a98d-9352c3d8253f",
-   "started": "2026-12-03T15:26:15+08:00",
-   "ended": "2026-12-03T15:42:55+08:00",
-   "handoff": ".relay/journal/HANDOFF-003.md",
-   "status": "done"
-  },
-  {
-   "n": 5,
-   "session_id": "sess_32c6edbb-54cc-4be6-a356-f675677433bb",
-   "started": "2026-12-03T15:43:31+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 6,
-   "session_id": "sess_b958a2b8-8258-44ba-81ed-529074026694",
-   "started": "2026-12-03T15:49:15+08:00",
-   "ended": "2026-12-03T16:30:42+08:00",
-   "handoff": ".relay/journal/HANDOFF-004.md",
-   "status": "done"
-  },
-  {
-   "n": 7,
-   "session_id": "sess_0338676f-56f6-42dd-bb41-c71d38ffb7ef",
-   "started": "2026-12-03T16:31:50+08:00",
-   "ended": "2026-12-03T17:08:30+08:00",
-   "handoff": ".relay/journal/HANDOFF-005.md",
-   "status": "done"
-  },
-  {
-   "n": 8,
-   "session_id": "sess_c25dd334-3849-4024-bdf7-59460ce0efae",
-   "started": "2026-12-03T17:39:17+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 9,
-   "session_id": "sess_2271217b-7370-4c68-8c6e-a8a9ba878b5c",
-   "started": "2026-12-03T17:40:41+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 10,
-   "session_id": "sess_dc0c843a-9773-4f74-95a8-7b2a34f748c5",
-   "started": "2026-12-03T17:42:06+08:00",
-   "ended": "2026-12-03T18:36:06+08:00",
-   "handoff": ".relay/journal/HANDOFF-006.md",
-   "status": "done"
-  },
-  {
-   "n": 11,
-   "session_id": "sess_0e2f3fce-678e-4143-8dd4-0cce113ca5dd",
-   "started": "2026-12-03T18:37:15+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 12,
-   "session_id": "sess_2df47119-49fb-4fa9-a0db-9779b04db177",
-   "started": "2026-12-03T20:37:45+08:00",
-   "ended": "2026-12-03T21:15:40+08:00",
-   "handoff": ".relay/journal/HANDOFF-007.md",
-   "status": "done"
-  },
-  {
-   "n": 13,
-   "session_id": "sess_b5d6d40d-c578-4487-aab6-b3259447e086",
-   "started": "2026-12-03T21:16:34+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 14,
-   "session_id": "sess_c6623b32-ae5b-4b47-92ca-73c095bc8ee3",
-   "started": "2026-12-03T21:57:53+08:00",
-   "ended": "2026-12-03T23:07:55+08:00",
-   "handoff": ".relay/journal/HANDOFF-008.md",
-   "status": "done"
-  },
-  {
-   "n": 15,
-   "session_id": "sess_16594526-e13b-47e2-936d-2f13209fd02c",
-   "started": "2026-12-03T23:09:00+08:00",
-   "ended": "2026-12-04T00:12:36+08:00",
-   "handoff": ".relay/journal/HANDOFF-009.md",
-   "status": "done"
-  },
-  {
-   "n": 16,
-   "session_id": "sess_adf7606d-345f-46fe-8872-fd1e012b423c",
-   "started": "2026-12-04T00:13:41+08:00",
-   "ended": "2026-12-04T01:42:49+08:00",
-   "handoff": ".relay/journal/HANDOFF-010.md",
-   "status": "done"
-  },
-  {
-   "n": 17,
-   "session_id": "sess_27d01043-a4f4-4185-bd36-723a7f35bb75",
-   "started": "2026-12-04T01:47:58+08:00",
-   "ended": "2026-12-04T02:31:53+08:00",
-   "handoff": ".relay/journal/HANDOFF-011.md",
-   "status": "done"
-  },
-  {
-   "n": 18,
-   "session_id": "sess_2888901f-3eed-4285-a059-e4ef8f8618f4",
-   "started": "2026-12-04T02:32:40+08:00",
-   "ended": "2026-12-04T03:13:02+08:00",
-   "handoff": ".relay/journal/HANDOFF-012.md",
-   "status": "done"
-  },
-  {
-   "n": 19,
-   "session_id": "sess_a062f277-cc37-4e50-9fc6-13d5c5a2412a",
-   "started": "2026-12-04T06:56:40+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 20,
-   "session_id": "sess_ac081f60-ff8b-4c65-966a-363631c8ea81",
-   "started": "2026-12-04T07:09:58+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 21,
-   "session_id": "sess_1a722e1d-7f05-4a3f-8653-8c9726fd5bb5",
-   "started": "2026-12-04T07:32:43+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 22,
-   "session_id": "sess_6884b7e9-70bd-43f6-bb0a-3bb97cc4fb12",
-   "started": "2026-12-04T07:41:06+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 23,
-   "session_id": "sess_35318896-cc6c-4e5b-974a-9e5df9ea2c56",
-   "started": "2026-12-04T07:55:09+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 24,
-   "session_id": "sess_3306643e-ca3d-4942-8e82-945741cfbdf0",
-   "started": "2026-12-04T08:37:19+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 25,
-   "session_id": "sess_45a7cb31-5cdb-47a5-ba39-2f2fe9f1e6d1",
-   "started": "2026-12-04T08:38:45+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 26,
-   "session_id": "sess_f2d91ec6-4880-44c6-9d05-da516f17fb0d",
-   "started": "2026-12-04T08:51:50+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 27,
-   "session_id": "sess_c5bb856f-d4d0-44eb-a6bf-6b4be8964de9",
-   "started": "2026-12-04T09:08:20+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 28,
-   "session_id": "sess_85ef7833-b27b-4756-9d7d-97e4f6c063a3",
-   "started": "2026-12-04T09:19:48+08:00",
-   "ended": null,
-   "handoff": null,
-   "status": "active"
-  },
-  {
-   "n": 29,
-   "session_id": "sess_97c9ef82-8e73-4706-8694-38e8dd42ea02",
-   "started": "2026-12-04T09:23:41+08:00",
-   "ended": "2026-12-04T10:29:46+08:00",
-   "handoff": ".relay/journal/HANDOFF-013.md",
-   "status": "done"
-  },
-  {
-   "n": 30,
-   "session_id": "sess_b011a19a-04d7-43c6-ad85-32204e72464f",
-   "started": "2026-12-04T10:31:27+08:00",
-   "ended": "2026-12-04T11:19:52+08:00",
-   "handoff": ".relay/journal/HANDOFF-014.md",
-   "status": "done"
+  "version": 1,
+  "project": "deepin-terminal",
+  "created": "2026-12-03T14:39:09+08:00",
+  "updated": "2026-12-05T09:14:10+08:00",
+  "status": "active",
+  "strict_stop": true,
+  "auto_relay": true,
+  "auto_relay_delay": 2,
+  "pending_auto_relay": true,
+  "current_milestone": "M6",
+  "sessions": [
+    {
+      "n": 1,
+      "session_id": "sess_4dd6e03f-9510-40eb-a77b-06eaef883842",
+      "started": "2026-12-03T14:48:03+08:00",
+      "ended": "2026-12-03T14:48:03+08:00",
+      "handoff": ".relay/journal/HANDOFF-001.md",
+      "status": "done"
+    },
+    {
+      "n": 2,
+      "session_id": "sess_de11347c-886c-45d2-9322-dde05838064f",
+      "started": "2026-12-03T14:50:36+08:00",
+      "ended": "2026-12-03T17:06:27+08:00",
+      "handoff": ".relay/journal/HANDOFF-002.md",
+      "status": "done"
+    },
+    {
+      "n": 3,
+      "session_id": "sess_64c93842-cd43-48ae-99f0-22db380fea1c",
+      "started": "2026-12-03T14:52:24+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 4,
+      "session_id": "sess_933df8aa-0a35-482a-a98d-9352c3d8253f",
+      "started": "2026-12-03T15:26:15+08:00",
+      "ended": "2026-12-03T15:42:55+08:00",
+      "handoff": ".relay/journal/HANDOFF-003.md",
+      "status": "done"
+    },
+    {
+      "n": 5,
+      "session_id": "sess_32c6edbb-54cc-4be6-a356-f675677433bb",
+      "started": "2026-12-03T15:43:31+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 6,
+      "session_id": "sess_b958a2b8-8258-44ba-81ed-529074026694",
+      "started": "2026-12-03T15:49:15+08:00",
+      "ended": "2026-12-03T16:30:42+08:00",
+      "handoff": ".relay/journal/HANDOFF-004.md",
+      "status": "done"
+    },
+    {
+      "n": 7,
+      "session_id": "sess_0338676f-56f6-42dd-bb41-c71d38ffb7ef",
+      "started": "2026-12-03T16:31:50+08:00",
+      "ended": "2026-12-03T17:08:30+08:00",
+      "handoff": ".relay/journal/HANDOFF-005.md",
+      "status": "done"
+    },
+    {
+      "n": 8,
+      "session_id": "sess_c25dd334-3849-4024-bdf7-59460ce0efae",
+      "started": "2026-12-03T17:39:17+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 9,
+      "session_id": "sess_2271217b-7370-4c68-8c6e-a8a9ba878b5c",
+      "started": "2026-12-03T17:40:41+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 10,
+      "session_id": "sess_dc0c843a-9773-4f74-95a8-7b2a34f748c5",
+      "started": "2026-12-03T17:42:06+08:00",
+      "ended": "2026-12-03T18:36:06+08:00",
+      "handoff": ".relay/journal/HANDOFF-006.md",
+      "status": "done"
+    },
+    {
+      "n": 11,
+      "session_id": "sess_0e2f3fce-678e-4143-8dd4-0cce113ca5dd",
+      "started": "2026-12-03T18:37:15+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 12,
+      "session_id": "sess_2df47119-49fb-4fa9-a0db-9779b04db177",
+      "started": "2026-12-03T20:37:45+08:00",
+      "ended": "2026-12-03T21:15:40+08:00",
+      "handoff": ".relay/journal/HANDOFF-007.md",
+      "status": "done"
+    },
+    {
+      "n": 13,
+      "session_id": "sess_b5d6d40d-c578-4487-aab6-b3259447e086",
+      "started": "2026-12-03T21:16:34+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 14,
+      "session_id": "sess_c6623b32-ae5b-4b47-92ca-73c095bc8ee3",
+      "started": "2026-12-03T21:57:53+08:00",
+      "ended": "2026-12-03T23:07:55+08:00",
+      "handoff": ".relay/journal/HANDOFF-008.md",
+      "status": "done"
+    },
+    {
+      "n": 15,
+      "session_id": "sess_16594526-e13b-47e2-936d-2f13209fd02c",
+      "started": "2026-12-03T23:09:00+08:00",
+      "ended": "2026-12-04T00:12:36+08:00",
+      "handoff": ".relay/journal/HANDOFF-009.md",
+      "status": "done"
+    },
+    {
+      "n": 16,
+      "session_id": "sess_adf7606d-345f-46fe-8872-fd1e012b423c",
+      "started": "2026-12-04T00:13:41+08:00",
+      "ended": "2026-12-04T01:42:49+08:00",
+      "handoff": ".relay/journal/HANDOFF-010.md",
+      "status": "done"
+    },
+    {
+      "n": 17,
+      "session_id": "sess_27d01043-a4f4-4185-bd36-723a7f35bb75",
+      "started": "2026-12-04T01:47:58+08:00",
+      "ended": "2026-12-04T02:31:53+08:00",
+      "handoff": ".relay/journal/HANDOFF-011.md",
+      "status": "done"
+    },
+    {
+      "n": 18,
+      "session_id": "sess_2888901f-3eed-4285-a059-e4ef8f8618f4",
+      "started": "2026-12-04T02:32:40+08:00",
+      "ended": "2026-12-04T03:13:02+08:00",
+      "handoff": ".relay/journal/HANDOFF-012.md",
+      "status": "done"
+    },
+    {
+      "n": 19,
+      "session_id": "sess_a062f277-cc37-4e50-9fc6-13d5c5a2412a",
+      "started": "2026-12-04T06:56:40+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 20,
+      "session_id": "sess_ac081f60-ff8b-4c65-966a-363631c8ea81",
+      "started": "2026-12-04T07:09:58+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 21,
+      "session_id": "sess_1a722e1d-7f05-4a3f-8653-8c9726fd5bb5",
+      "started": "2026-12-04T07:32:43+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 22,
+      "session_id": "sess_6884b7e9-70bd-43f6-bb0a-3bb97cc4fb12",
+      "started": "2026-12-04T07:41:06+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 23,
+      "session_id": "sess_35318896-cc6c-4e5b-974a-9e5df9ea2c56",
+      "started": "2026-12-04T07:55:09+08:00",
+      "ended": "2026-12-05T07:57:37+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 24,
+      "session_id": "sess_3306643e-ca3d-4942-8e82-945741cfbdf0",
+      "started": "2026-12-04T08:37:19+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 25,
+      "session_id": "sess_45a7cb31-5cdb-47a5-ba39-2f2fe9f1e6d1",
+      "started": "2026-12-04T08:38:45+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 26,
+      "session_id": "sess_f2d91ec6-4880-44c6-9d05-da516f17fb0d",
+      "started": "2026-12-04T08:51:50+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 27,
+      "session_id": "sess_c5bb856f-d4d0-44eb-a6bf-6b4be8964de9",
+      "started": "2026-12-04T09:08:20+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 28,
+      "session_id": "sess_85ef7833-b27b-4756-9d7d-97e4f6c063a3",
+      "started": "2026-12-04T09:19:48+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 29,
+      "session_id": "sess_97c9ef82-8e73-4706-8694-38e8dd42ea02",
+      "started": "2026-12-04T09:23:41+08:00",
+      "ended": "2026-12-04T10:29:46+08:00",
+      "handoff": ".relay/journal/HANDOFF-013.md",
+      "status": "done"
+    },
+    {
+      "n": 30,
+      "session_id": "sess_b011a19a-04d7-43c6-ad85-32204e72464f",
+      "started": "2026-12-04T10:31:27+08:00",
+      "ended": "2026-12-04T11:19:52+08:00",
+      "handoff": ".relay/journal/HANDOFF-014.md",
+      "status": "done"
+    },
+    {
+      "n": 31,
+      "session_id": "sess_aaa25e15-45ad-4003-b082-bb6aa5bef2fd",
+      "started": "2026-12-04T11:21:30+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 32,
+      "session_id": "sess_56f03f69-7614-4a62-b24e-44fb4811d81b",
+      "started": "2026-12-04T11:56:51+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 33,
+      "session_id": "sess_aabff0cc-010d-4e9d-85d9-ad2785fbfd6c",
+      "started": "2026-12-04T11:57:43+08:00",
+      "ended": null,
+      "handoff": null,
+      "status": "active"
+    },
+    {
+      "n": 34,
+      "session_id": "sess_4c2b5564-ff6d-44f6-8994-f24651b34405",
+      "started": "2026-12-05T07:57:37+08:00",
+      "ended": "2026-12-05T09:14:10+08:00",
+      "handoff": ".relay/journal/HANDOFF-015.md",
+      "status": "done"
+    }
+  ],
+  "inject": {
+    "hash": "77cc36574580",
+    "rounds": 4,
+    "at": "2026-12-05T07:57:37+08:00"
   }
- ],
- "inject": {
-  "hash": "77ead5f76e34",
-  "rounds": 0,
-  "at": "2026-12-04T10:31:27+08:00"
- }
 }

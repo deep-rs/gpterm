@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-04T11:16:26+08:00",
+  "updated": "2026-12-05T09:12:53+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 26
+    "used_rounds": 30
   },
   "milestones": [
     {
@@ -44,13 +44,13 @@
       "id": "M5",
       "title": "设置、主题与快捷键对齐",
       "acceptance": "DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M6",
       "title": "远程管理与自定义命令对齐",
       "acceptance": "右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。",
-      "status": "todo"
+      "status": "active"
     },
     {
       "id": "M7",
@@ -677,7 +677,7 @@
       "id": "T21",
       "title": "主题系统对齐：跟随系统/浅深/10 内置/自定义主题编辑与预览",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T19"
       ],
@@ -696,12 +696,12 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 3,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:35+08:00",
-      "updated": "2026-12-03T14:43:35+08:00"
+      "updated": "2026-12-05T07:58:06+08:00"
     },
     {
       "id": "T22",
