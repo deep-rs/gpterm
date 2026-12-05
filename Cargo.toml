@@ -26,6 +26,7 @@ unicode-width = "0.2"
 libc = "0.2"
 log = "0.4"
 once_cell = "1"
+zbus = "5.19.0"
 
 [profile.release]
 opt-level = 2

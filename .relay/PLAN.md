@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M7
-- 下一步精确动作：M6 已收口（T22/T23/T24 全部 done；`docs/parity.md` 5.1–5.7 均 ✅，已知差异第 1 条标注 M2 已解决、第 6/7 条记录 T23/T24 差异）。下一步 **M7/T25 DBus 单实例、参数转发与 dsg-terminal-exec:// 协议**：先读原版 `src/main/main.cpp`、`src/dbus/*`、`src/common/utils.cpp` 的 `dsg-terminal-exec` 处理，确认服务名/对象路径/接口与参数转发语义；优先复用 vendor 中已有的 zbus（禁止联网新增依赖），实现第二实例把 CLI 参数转发给已运行窗口并按原版激活，最后手工验收（第二实例退出、参数落到已有窗口、协议 URL 解析）。
+- 下一步精确动作：M6 已收口（T22/T23/T24 全部 done；`docs/parity.md` 5.1–5.7 均 ✅，已知差异第 1 条标注 M2 已解决、第 6/7 条记录 T23/T24 差异）。T25 已完成（zbus 单实例/参数转发/`dsg-terminal-exec://`；隔离 bus + Xvfb 实测，证据见 HANDOFF-019）。下一步 **M7/T26 CLI 全选项对齐**：重读原版 `parseCommandLine/parseExecutePara`，逐项核对 `-q` 解析、未知选项/缺值错误路径、6.5.22 不含的 `-t/--title` 与 `--workdir` 别名、短选项紧凑写法、`--work-directory=/x` 的 last-wins，并补 `cli_parse_*` 单测；之后 T27 雷神窗口。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M7）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
@@ -38,9 +38,11 @@
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T22 右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）
-- [x] T23 远程管理 1:1：分组/搜索/增删改/认证字段/连接命令
-- [x] T24 自定义命令 1:1：分组/搜索/增删改/执行目标
+- [x] T25 DBus 单实例、参数转发与 dsg-terminal-exec:// 协议
+- [ ] T26 CLI 全选项对齐（-w/--work-directory、-m、-C、-q、--keep-open）
+- [ ] T27 雷神窗口（Quake mode）对齐
+- [ ] T28 编码切换与 sz/rz 上传下载流程
+- [ ] T29 桌面集成：.desktop MimeType、DBus service、图标/配色安装
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。

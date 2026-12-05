@@ -10,6 +10,7 @@ mod keys;
 mod plugins;
 mod settings_ui;
 mod shortcuts;
+mod single_instance;
 mod terminal;
 mod theme;
 mod titles;
@@ -183,8 +184,48 @@ fn centered_origin(
     )
 }
 
+/// 打开一个终端窗口：首实例按当前窗口模式居中（原版 `EntryTerminal`），
+/// DBus 转发来的新实例按固定偏移放置并激活（原版 `createNormalWindow`）。
+fn open_terminal_window(
+    cx: &mut App,
+    cli: &cli::Cli,
+    settings: &Settings,
+    scheme: &theme::ColorScheme,
+    initial: bool,
+) {
+    let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
+    let options = if initial {
+        window_options(settings, mode, cx)
+    } else {
+        window_options_with_offset(settings, mode, 48.0, 48.0, cx)
+    };
+    // 直接用 App::open_window，不走 gpui_kit::open_window：后者会再包一层
+    // gpui-base Root + gpui-component WindowState，其中 WindowBorder 给窗口
+    // 加 20px 内边距并在内容背后画半透明阴影——终端透明区域会把阴影透出来
+    // （整面 alpha≈0.33 黑底）。顶窗圆角/阴影由根容器圆角 + 合成器负责
+    // （与 dtk-gpui 的 `WindowFrame::top_level` 同一策略）。
+    let cli = cli.clone();
+    let settings = settings.clone();
+    let scheme = scheme.clone();
+    match cx.open_window(options, move |window, cx| {
+        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, window, cx))
+    }) {
+        Ok(handle) => {
+            if !initial {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        }
+        Err(error) => eprintln!("deepin-terminal: 无法打开窗口: {error}"),
+    }
+}
+
 fn main() {
-    let cli = cli::parse();
+    // 原版 main()：先把 dsg-terminal-exec:// 转成 `-e`，并在未指定工作目录时
+    // 补当前目录；这串参数也用于转发给已运行实例。
+    let launch_args = single_instance::normalize_launch_args(
+        std::env::args().skip(1).collect::<Vec<_>>(),
+    );
+    let cli = cli::parse_from(launch_args.clone());
     if cli.help {
         cli::print_help();
         return;
@@ -205,28 +246,54 @@ fn main() {
     // 原版 `Settings` 构造首次运行会创建 customTheme.colorscheme
     //（“自定义主题”菜单项与编辑器都直接读这个文件）。
     let _ = theme::ensure_custom_theme_file();
-    let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
     // DTK 的应用级 paletteType 来自 DConfig `org.deepin.dtk.preference/themeType`
     // （跟随系统时还要看 `org.deepin.dde.appearance/Global_Theme`），
     // 终端配色由 (theme, expand_theme) 解析。
     let startup = theme::startup_theme(&settings.theme, &settings.expand_theme);
     let scheme = startup.scheme;
+    let (entry_tx, entry_rx) = async_channel::bounded(8);
+    match single_instance::start(entry_tx) {
+        single_instance::Role::Primary => {}
+        single_instance::Role::AlreadyRunning => {
+            // 原版 `DBusManager::callTerminalEntry`：转发后本进程退出。
+            let _ = single_instance::forward(&launch_args);
+            return;
+        }
+        single_instance::Role::BusUnavailable(error) => {
+            // 原版 session bus 不可用时 registerService 同样失败，走“已有实例”
+            // 分支：尝试转发后退出，不在此进程开窗。
+            eprintln!("deepin-terminal: session bus 不可用: {error}");
+            let _ = single_instance::forward(&launch_args);
+            return;
+        }
+    }
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         dtk_gpui::theme::DtkTheme::init(cx, theme::color_type(&scheme));
         dtk_gpui::icons::DtkIconState::init(cx);
-        let options = window_options(&settings, mode, cx);
-        // 直接用 App::open_window，不走 gpui_kit::open_window：后者会再包一层
-        // gpui-base Root + gpui-component WindowState，其中 WindowBorder 给窗口
-        // 加 20px 内边距并在内容背后画半透明阴影——终端透明区域会把阴影透出来
-        // （整面 alpha≈0.33 黑底）。顶窗圆角/阴影由根容器圆角 + 合成器负责
-        // （与 dtk-gpui 的 `WindowFrame::top_level` 同一策略）。
-        let cli = cli.clone();
-        let settings_for_window = settings.clone();
-        let scheme_for_window = scheme.clone();
-        cx.open_window(options, move |window, cx| {
-            cx.new(|cx| app::MainWindow::new(&cli, settings_for_window, scheme_for_window, window, cx))
+        open_terminal_window(cx, &cli, &settings, &scheme, true);
+        // DBus `entry(as)` 的接收端：每条参数在已有进程里新开一个窗口
+        // （原版 `Service::Entry` → `createNormalWindow`）。
+        let settings = settings.clone();
+        let scheme = scheme.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(raw) = entry_rx.recv().await {
+                let cli = cli::parse_from(raw);
+                if cli.help || cli.version {
+                    continue;
+                }
+                if let Some(mode) = cli.window_mode.as_deref() {
+                    if WindowMode::from_cli(mode).is_none() {
+                        continue;
+                    }
+                }
+                let settings = settings.clone();
+                let scheme = scheme.clone();
+                cx.update(|cx| {
+                    open_terminal_window(cx, &cli, &settings, &scheme, false);
+                });
+            }
         })
-        .expect("failed to open main window");
+        .detach();
     });
 }

@@ -21,7 +21,7 @@ pub struct Cli {
     pub version: bool,
 }
 
-/// 与原版 `parseExecutePara` 的终止符一致：`-e` 的参数遇到下一个选项即停止。
+/// 原版 `parseExecutePara` 的终止符一致：`-e` 的参数遇到下一个选项即停止。
 const OPTION_TOKENS: &[&str] = &[
     "-e",
     "--execute",
@@ -43,8 +43,51 @@ const OPTION_TOKENS: &[&str] = &[
     "--run-script",
 ];
 
-pub fn parse() -> Cli {
-    parse_from(std::env::args().skip(1))
+/// 原版 `parseNestedQString`：`-e` 的第一个参数可能是一整条命令行。
+/// - 含引号：引号内整体作为一个参数，引号前后按空白拆分；
+/// - 不含引号但本身是存在的文件：整体保留（桌面“以终端运行脚本”路径）；
+/// - 其余按空白拆分。
+fn parse_nested_command(command: &str) -> Vec<String> {
+    let quote = if command.contains('"') {
+        Some('"')
+    } else if command.contains('\'') {
+        Some('\'')
+    } else {
+        None
+    };
+    if let Some(quote) = quote {
+        let left = command.find(quote).expect("quote exists");
+        let right = command.rfind(quote).expect("quote exists");
+        let mut parts: Vec<String> = command[..left]
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        // 只有一个引号时原版 `mid(left+1, -1)` 取到字符串末尾。
+        let (quoted, rest) = if right > left {
+            (&command[left + 1..right], &command[right + 1..])
+        } else {
+            (&command[left + 1..], "")
+        };
+        parts.push(quoted.to_string());
+        parts.extend(rest.split_whitespace().map(str::to_string));
+        return parts;
+    }
+    if std::path::Path::new(command).is_file() {
+        return vec![command.to_string()];
+    }
+    command.split_whitespace().map(str::to_string).collect()
+}
+
+/// 把 `-e` 收集到的原始参数转成原版 `Execute` 列表：只有第一个参数做
+/// 二次拆分，其余原样保留。
+fn execute_arguments(raw: Vec<String>) -> Vec<String> {
+    let mut args = raw.into_iter();
+    let Some(first) = args.next() else {
+        return Vec::new();
+    };
+    let mut parsed = parse_nested_command(&first);
+    parsed.extend(args);
+    parsed
 }
 
 pub fn parse_from<I>(args: I) -> Cli
@@ -52,19 +95,27 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut cli = Cli::default();
+    // 原版 `parseExecutePara` 先找 `-e`，找不到才用 `--execute`；重复出现时
+    // 也以第一个为准。
+    let mut execute_short: Option<Vec<String>> = None;
+    let mut execute_long: Option<Vec<String>> = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-e" | "--execute" => {
-                let mut command = Vec::new();
+                let mut raw = Vec::new();
                 while let Some(next) = args.peek() {
                     if OPTION_TOKENS.contains(&next.as_str()) {
                         break;
                     }
-                    command.push(args.next().expect("peeked argument"));
+                    raw.push(args.next().expect("peeked argument"));
                 }
-                if !command.is_empty() {
-                    cli.command = Some(command);
+                if !raw.is_empty() {
+                    if arg == "-e" {
+                        execute_short.get_or_insert(raw);
+                    } else {
+                        execute_long.get_or_insert(raw);
+                    }
                 }
                 // 原版 Execute 分支同时把 KeepOpen 置 true，命令结束后终端不自动关。
                 cli.keep_open = true;
@@ -101,6 +152,12 @@ where
                     cli.window_mode = Some(value.to_string());
                 }
             }
+        }
+    }
+    if let Some(raw) = execute_short.or(execute_long) {
+        let parsed = execute_arguments(raw);
+        if !parsed.is_empty() {
+            cli.command = Some(parsed);
         }
     }
     cli
@@ -194,5 +251,41 @@ mod cli_parse_tests {
         let cli = parse(&["-e", "echo", "hi", "-m", "normal"]);
         assert_eq!(cli.command, Some(vec!["echo".to_string(), "hi".to_string()]));
         assert_eq!(cli.window_mode.as_deref(), Some("normal"));
+    }
+
+    #[test]
+    fn cli_parse_execute_splits_first_parameter_like_original() {
+        // 原版 parseNestedQString：首个参数按空白拆成程序 + 参数。
+        assert_eq!(
+            parse(&["-e", "echo hi"]).command,
+            Some(vec!["echo".to_string(), "hi".to_string()])
+        );
+        // 引号内整体保留。
+        assert_eq!(
+            parse(&["-e", "echo 'hello world'"]).command,
+            Some(vec!["echo".to_string(), "hello world".to_string()])
+        );
+        // 后续参数不拆分。
+        assert_eq!(
+            parse(&["-e", "sh -c", "echo hi"]).command,
+            Some(vec!["sh".to_string(), "-c".to_string(), "echo hi".to_string()])
+        );
+    }
+
+    #[test]
+    fn cli_parse_prefers_first_short_execute() {
+        // 原版先 indexOf("-e")，再退回 "--execute"；重复时取第一个。
+        assert_eq!(
+            parse(&["-e", "echo", "first", "-e", "second"]).command,
+            Some(vec!["echo".to_string(), "first".to_string()])
+        );
+        assert_eq!(
+            parse(&["--execute", "echo", "long", "-e", "short"]).command,
+            Some(vec!["short".to_string()])
+        );
+        assert_eq!(
+            parse(&["--execute", "echo long"]).command,
+            Some(vec!["echo".to_string(), "long".to_string()])
+        );
     }
 }
