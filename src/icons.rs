@@ -54,3 +54,16 @@ pub fn app_icon(size: f32, window: &mut Window, _cx: &mut App) -> AnyElement {
     }
 }
 
+/// 自定义主题对话框预览区的标题栏图片
+/// （原版 `ThemePreviewArea` 的 `:/logo/headbar-light.svg` / `headbar-dark.svg`，
+/// 439×35）。
+pub fn headbar(light: bool, window: &Window, _cx: &mut App) -> AnyElement {
+    const LIGHT: &[u8] = include_bytes!("../assets/icons/logo/headbar-light.svg");
+    const DARK: &[u8] = include_bytes!("../assets/icons/logo/headbar-dark.svg");
+    let (bytes, seed) = if light { (LIGHT, 2) } else { (DARK, 3) };
+    match rasterize_svg_cached(bytes, 439.0, window, seed) {
+        Some(image) => img(image).w(px(439.)).h(px(35.)).into_any_element(),
+        None => gpui_kit::div().w(px(439.)).h(px(35.)).into_any_element(),
+    }
+}
+

@@ -201,8 +201,15 @@ fn main() {
         }
     }
     let settings = Settings::load();
+    // 原版 `Settings` 构造首次运行会创建 customTheme.colorscheme
+    //（“自定义主题”菜单项与编辑器都直接读这个文件）。
+    let _ = theme::ensure_custom_theme_file();
     let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
-    let scheme = theme::resolve(&settings.theme, &settings.expand_theme);
+    // DTK 的应用级 paletteType 来自 DConfig `org.deepin.dtk.preference/themeType`
+    // （跟随系统时还要看 `org.deepin.dde.appearance/Global_Theme`），
+    // 终端配色由 (theme, expand_theme) 解析。
+    let startup = theme::startup_theme(&settings.theme, &settings.expand_theme);
+    let scheme = startup.scheme;
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         dtk_gpui::theme::DtkTheme::init(cx, theme::color_type(&scheme));

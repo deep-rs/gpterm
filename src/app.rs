@@ -14,16 +14,17 @@ use crate::terminal::{
     ExitDisposition, ExitPolicy, FocusDirection, LaunchOptions, MenuContext, Terminal,
     TerminalAction,
 };
-use crate::theme::{self, ColorScheme, THEMES, THEME_LABELS};
+use crate::theme::{self, ColorScheme, ThemeChoice};
 use crate::titles;
 use crate::window::{self, WindowMode};
 use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
     AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton,
-    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, ListView, PushButton, ScrollArea,
-    ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar, TabBarState, TabItem,
-    Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons, line_edit,
+    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, ListView, PushButton, RadioButton,
+    ScrollArea, ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar,
+    TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons,
+    line_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
@@ -49,7 +50,8 @@ enum DialogKind {
     RenameTab(usize),
     Help,
     About,
-    ThemeMenu,
+    /// 自定义主题编辑（原版 `CustomThemeSettingDialog`）。
+    CustomTheme,
     Alert(String),
     /// 关闭前确认（原版 `Utils::showExitConfirmDialog`）：有前台进程在跑时
     /// 关闭标签/分屏/其他标签/其他分屏都必须先确认。
@@ -77,6 +79,13 @@ struct ShortcutConflict {
     before: &'static str,
     key: String,
     after: &'static str,
+}
+
+/// 自定义主题对话框的编辑态（原版 `CustomThemeSettingDialog` 的成员）。
+struct CustomThemeEditor {
+    draft: theme::CustomThemeDraft,
+    /// 正在取色的目标；`Some` 时最上层画色板弹层（原版非模态 DColorDialog）。
+    picking: Option<theme::CustomColor>,
 }
 
 /// 标签条/“插入”按钮弹出的菜单（QMenu 弹层：窗口级遮罩 + 点击位置锚定）。
@@ -116,6 +125,71 @@ const REMOTE_INSERT_ITEMS: [(&str, &str); 5] = [
     ("远程主机：%h", "%h"),
     ("会话编号：%#", "%#"),
     ("shell设定的窗口标题：%w", "%w"),
+];
+
+/// 自定义主题取色弹层的色板（原版用系统 `DColorDialog`；本移植用固定的
+/// 6×8 标准色块替代，覆盖默认配色与常用 ANSI 色）。
+const CUSTOM_THEME_PALETTE: [[theme::Rgb; 8]; 6] = [
+    [
+        theme::Rgb::new(0, 0, 0),
+        theme::Rgb::new(30, 30, 30),
+        theme::Rgb::new(60, 60, 60),
+        theme::Rgb::new(90, 90, 90),
+        theme::Rgb::new(120, 120, 120),
+        theme::Rgb::new(150, 150, 150),
+        theme::Rgb::new(180, 180, 180),
+        theme::Rgb::new(255, 255, 255),
+    ],
+    [
+        theme::Rgb::new(255, 0, 0),
+        theme::Rgb::new(255, 127, 0),
+        theme::Rgb::new(255, 255, 0),
+        theme::Rgb::new(0, 255, 0),
+        theme::Rgb::new(0, 255, 255),
+        theme::Rgb::new(0, 0, 255),
+        theme::Rgb::new(127, 0, 255),
+        theme::Rgb::new(255, 0, 255),
+    ],
+    [
+        theme::Rgb::new(139, 0, 0),
+        theme::Rgb::new(139, 69, 19),
+        theme::Rgb::new(139, 139, 0),
+        theme::Rgb::new(34, 139, 34),
+        theme::Rgb::new(0, 139, 139),
+        theme::Rgb::new(0, 0, 139),
+        theme::Rgb::new(75, 0, 130),
+        theme::Rgb::new(139, 0, 139),
+    ],
+    [
+        theme::Rgb::new(255, 153, 153),
+        theme::Rgb::new(255, 192, 153),
+        theme::Rgb::new(255, 255, 153),
+        theme::Rgb::new(153, 255, 153),
+        theme::Rgb::new(153, 255, 255),
+        theme::Rgb::new(153, 153, 255),
+        theme::Rgb::new(204, 153, 255),
+        theme::Rgb::new(255, 153, 255),
+    ],
+    [
+        theme::Rgb::new(102, 0, 0),
+        theme::Rgb::new(102, 51, 0),
+        theme::Rgb::new(102, 102, 0),
+        theme::Rgb::new(0, 102, 0),
+        theme::Rgb::new(0, 102, 102),
+        theme::Rgb::new(0, 0, 102),
+        theme::Rgb::new(51, 0, 102),
+        theme::Rgb::new(102, 0, 102),
+    ],
+    [
+        theme::Rgb::new(37, 37, 37),
+        theme::Rgb::new(0, 255, 0),
+        theme::Rgb::new(133, 153, 0),
+        theme::Rgb::new(52, 101, 164),
+        theme::Rgb::new(42, 42, 42),
+        theme::Rgb::new(64, 64, 64),
+        theme::Rgb::new(85, 85, 85),
+        theme::Rgb::new(106, 106, 106),
+    ],
 ];
 
 /// 分屏树：叶节点是一个窗格（生产代码里 `terminal` 是终端实体），内部节点
@@ -477,7 +551,19 @@ pub struct MainWindow {
     commands: CommandConfig,
     selected_server: Option<usize>,
     selected_command: Option<usize>,
-    settings_theme: usize,
+    /// 当前是否“跟随系统”（DTK DConfig `themeType == 0` 且未选扩展主题）。
+    follow_system: bool,
+    /// 系统全局主题是否浅色（`org.deepin.dde.appearance/Global_Theme`）。
+    system_light: bool,
+    /// “主题”子菜单是否展开（标题栏菜单下标）。
+    menu_submenu: Option<usize>,
+    /// 标题栏菜单打开次数：元素 id 随之变化，避免上次的悬停高亮残留
+    ///（QMenu 每次弹出都是新的 QAction 状态）。
+    menu_seq: usize,
+    /// 悬停预览中的主题；`None` = 显示已提交主题。
+    preview_theme: Option<ThemeChoice>,
+    /// 自定义主题编辑对话框的编辑态。
+    custom_theme: Option<CustomThemeEditor>,
     /// 设置对话框内容区滚动状态（原版 QScrollArea，侧栏选中跟随偏移）。
     settings_scroll: Entity<ScrollAreaState>,
     /// Shell 下拉项对应的可执行文件路径（下标与 `inputs.shell` 一致）。
@@ -759,17 +845,9 @@ impl MainWindow {
         });
 
         // 原版把内置主题存进 expand_theme、Light/Dark 存进 theme，
-        // 菜单勾选以 expand_theme 优先。
-        let selected_theme = if settings.expand_theme.is_empty() {
-            settings.theme.as_str()
-        } else {
-            settings.expand_theme.as_str()
-        };
-        let settings_theme = THEMES
-            .iter()
-            .position(|t| *t == selected_theme)
-            .or_else(|| THEMES.iter().position(|t| *t == settings.theme))
-            .unwrap_or(1);
+        // 菜单勾选以 expand_theme 优先；“跟随系统”与系统浅/深由 DTK
+        // DConfig 给出（`checkThemeItem` 读 paletteType）。
+        let startup = theme::startup_theme(&settings.theme, &settings.expand_theme);
         // 原版 `initWindowAttribute` 与窗口构建（`main.rs`）使用同一套解析：
         // 命令行 `-m` 优先，其次 `advanced.window.use_on_starting`。
         let mode = WindowMode::resolve(cli.window_mode.as_deref(), &settings.window_use_on_starting);
@@ -804,7 +882,12 @@ impl MainWindow {
             commands: CommandConfig::load(),
             selected_server: None,
             selected_command: None,
-            settings_theme,
+            follow_system: startup.follow_system,
+            system_light: startup.system_light,
+            menu_submenu: None,
+            menu_seq: 0,
+            preview_theme: None,
+            custom_theme: None,
             settings_scroll,
             shell_paths,
             _settings_subscriptions: settings_subscriptions,
@@ -1510,13 +1593,9 @@ impl MainWindow {
         }
     }
 
-    fn set_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        // 按原版键位持久化：theme 只存 Light/Dark，内置主题存 expand_theme。
-        let (title, expand_theme) = theme::selection(id);
-        self.settings.theme = title.to_string();
-        self.settings.expand_theme = expand_theme;
-        self.scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
-        self.settings_theme = THEMES.iter().position(|t| *t == id).unwrap_or(0);
+    /// 应用一套配色到窗口/所有终端，并重建 DTK 调色板（不写配置）。
+    fn apply_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
+        self.scheme = scheme;
         DtkTheme::set_color_type(cx, theme::color_type(&self.scheme));
         let scheme = self.scheme.clone();
         for tab in &self.tabs {
@@ -1526,9 +1605,118 @@ impl MainWindow {
                 terminal.update(cx, |term, cx| term.set_scheme(scheme.clone(), cx));
             }
         }
-        let _ = self.settings.save();
-        self.dialog = None;
         cx.notify();
+    }
+
+    /// 已提交主题的配色。跟随系统时 `config.conf` 的 `theme` 保持原值
+    /// （原版 auto 分支不写 colorScheme），实际配色取系统浅/深。
+    fn committed_scheme(&self) -> ColorScheme {
+        if self.settings.expand_theme.trim().is_empty() && self.follow_system {
+            theme::scheme(if self.system_light { "Light" } else { "Dark" })
+        } else {
+            theme::resolve(&self.settings.theme, &self.settings.expand_theme)
+        }
+    }
+
+    /// 悬停预览（原版 `themeActionHoveredSlot` + `bSwitchTheme = false`）：
+    /// 只套用配色，不写 `config.conf`、不写 DConfig，离开菜单时由
+    /// [`Self::restore_theme_preview`] 还原。
+    fn preview_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        if self.preview_theme == Some(choice) {
+            return;
+        }
+        self.preview_theme = Some(choice);
+        let custom_path = theme::custom_theme_path_string();
+        let (theme, expand) =
+            theme::selection_for_choice(choice, &custom_path, self.system_light);
+        let scheme = theme::resolve(&theme, &expand);
+        self.apply_scheme(scheme, cx);
+    }
+
+    /// 还原到已提交主题（原版 `setThemeCheckItemSlot` / `menuHideSetThemeSlot`）。
+    fn restore_theme_preview(&mut self, cx: &mut Context<Self>) {
+        if self.preview_theme.take().is_none() {
+            return;
+        }
+        let scheme = self.committed_scheme();
+        self.apply_scheme(scheme, cx);
+    }
+
+    /// 提交主题选择（原版 `themeActionTriggeredSlot` + `switchThemeAction`）：
+    /// 写 `config.conf` 的两个键、DTK DConfig 的 `themeType`，并立即生效。
+    fn commit_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        let custom_path = theme::custom_theme_path_string();
+        let (theme, expand) =
+            theme::selection_for_choice(choice, &custom_path, self.system_light);
+        self.settings.theme = theme.to_string();
+        self.settings.expand_theme = expand;
+        let scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
+        // 原版 setPaletteType 把应用级主题类型写进 DConfig：跟随系统 0、
+        // 浅色 1、深色 2（内置 9/10 与自定义浅色 Titlestyle 为 1，其余 2）。
+        let app_type = if choice == ThemeChoice::Auto {
+            theme::AppThemeType::FollowSystem
+        } else if scheme.light_ui {
+            theme::AppThemeType::Light
+        } else {
+            theme::AppThemeType::Dark
+        };
+        theme::write_app_theme_type(app_type);
+        let _ = self.settings.save();
+        self.follow_system = choice == ThemeChoice::Auto;
+        self.preview_theme = None;
+        self.menu_open = false;
+        self.menu_submenu = None;
+        self.apply_scheme(scheme, cx);
+    }
+
+    /// “自定义主题”菜单项：打开编辑对话框（原版 `Service::showCustomThemeSettingDialog`，
+    /// 非模态单例；本实现用窗口内叠层）。
+    fn open_custom_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        self.custom_theme = Some(CustomThemeEditor {
+            draft: theme::CustomThemeDraft::load(&theme::custom_theme_path()),
+            picking: None,
+        });
+        self.preview_theme = None;
+        self.menu_open = false;
+        self.menu_submenu = None;
+        self.dialog = Some(DialogKind::CustomTheme);
+        cx.notify();
+    }
+
+    /// 取消自定义主题编辑：丢弃草稿并还原已提交主题（原版 `reject()`）。
+    fn cancel_custom_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        self.custom_theme = None;
+        self.dialog = None;
+        let scheme = self.committed_scheme();
+        self.apply_scheme(scheme, cx);
+    }
+
+    /// 确认自定义主题编辑：写回 `customTheme.colorscheme` 并切换到自定义主题
+    /// （原版确认按钮 + `slotCustomThemeSettingDialogFinished(Accepted)`）。
+    fn confirm_custom_theme_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.custom_theme.take() else {
+            return;
+        };
+        let path = theme::custom_theme_path();
+        let _ = theme::save_custom_scheme(&path, &editor.draft.scheme);
+        self.dialog = None;
+        self.commit_theme(ThemeChoice::Custom, cx);
+    }
+
+    /// 标题栏菜单“主题”子菜单的展开/收起（原版 `QMenu` 悬停展开）。
+    fn open_menu_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.menu_submenu != Some(index) {
+            self.menu_submenu = Some(index);
+            cx.notify();
+        }
+    }
+
+    /// 指针离开“主题”子菜单：收起并还原预览（原版 `SwitchThemeMenu::leaveEvent`）。
+    fn close_menu_submenu(&mut self, cx: &mut Context<Self>) {
+        if self.menu_submenu.take().is_some() {
+            self.restore_theme_preview(cx);
+            cx.notify();
+        }
     }
 
     /// 设置对话框的即时生效（原版 DSettingsDialog 没有确定/取消）：每次控件
@@ -1693,6 +1881,13 @@ impl MainWindow {
         self.settings.font = fonts::default_family(&available);
         self.scheme = theme::resolve(&self.settings.theme, &self.settings.expand_theme);
         DtkTheme::set_color_type(cx, theme::color_type(&self.scheme));
+        // 恢复默认主题（深色）时同步 DTK 应用级主题类型，避免重启后
+        // DConfig 里残留的浅色/跟随系统覆盖 `config.conf`。
+        theme::write_app_theme_type(theme::AppThemeType::Dark);
+        self.follow_system = false;
+        self.preview_theme = None;
+        self.custom_theme = None;
+        self.menu_submenu = None;
         let settings = self.settings.clone();
         let scheme = self.scheme.clone();
         for tab in &self.tabs {
@@ -1790,16 +1985,12 @@ impl MainWindow {
                 cx.notify();
             });
         }
-        let selected_theme = if settings.expand_theme.is_empty() {
-            settings.theme.as_str()
-        } else {
-            settings.expand_theme.as_str()
-        };
-        self.settings_theme = THEMES
-            .iter()
-            .position(|theme| *theme == selected_theme)
-            .or_else(|| THEMES.iter().position(|theme| *theme == settings.theme))
-            .unwrap_or(1);
+        // 菜单勾选以 expand_theme 优先；“跟随系统”与系统浅/深由 DTK
+        // DConfig 给出（原版 `checkThemeItem` 读 `paletteType()`）。
+        self.follow_system = theme::read_app_theme_type()
+            == Some(theme::AppThemeType::FollowSystem)
+            && settings.expand_theme.trim().is_empty();
+        self.system_light = theme::detect_system_light().unwrap_or(self.system_light);
         // 原版再次打开设置窗口时把内容滚动条置 0。
         self.settings_scroll.update(cx, |state, cx| {
             state.offset = 0.0;
@@ -2103,28 +2294,88 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn menu(&self, anchor_y: f32, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.weak_entity();
-        TitlebarMenu::new("main-menu")
+        // 原版 `addThemeMenuItems`：浅色/深色/跟随系统 → 分隔线 → 10 套内置
+        // → 社区版动态配色 → 自定义主题；勾选态由 (theme, expand_theme) 决定。
+        let custom_path = theme::custom_theme_path_string();
+        let theme_items: Vec<TitlebarMenuItem> = theme::menu_items(
+            &self.settings.theme,
+            &self.settings.expand_theme,
+            self.follow_system,
+            &custom_path,
+        )
+        .into_iter()
+        .map(|item| {
+            let entry = TitlebarMenuItem::new(item.label())
+                .action(item.action())
+                .checked(item.checked);
+            if item.separator_before {
+                entry.separator_before()
+            } else {
+                entry
+            }
+        })
+        .collect();
+        let hover_weak = cx.weak_entity();
+        let close_weak = cx.weak_entity();
+        let leaf_weak = cx.weak_entity();
+        TitlebarMenu::new(format!("main-menu-{}", self.menu_seq))
             .items(vec![
-                TitlebarMenuItem::new("新建窗口"),
-                TitlebarMenuItem::new("自定义命令"),
-                TitlebarMenuItem::new("远程管理"),
-                TitlebarMenuItem::new("设置"),
-                TitlebarMenuItem::new("主题").submenu().separator_before(),
-                TitlebarMenuItem::new("帮助").separator_before(),
-                TitlebarMenuItem::new("关于"),
-                TitlebarMenuItem::new("退出"),
+                TitlebarMenuItem::new("新建窗口").action(0),
+                TitlebarMenuItem::new("自定义命令").action(1),
+                TitlebarMenuItem::new("远程管理").action(2),
+                TitlebarMenuItem::new("设置").action(3),
+                // 子菜单默认向右展开；主菜单贴在窗口右侧，必须向左展开
+                //（QMenu 在空间不足时的翻转行为）。
+                TitlebarMenuItem::new("主题")
+                    .children(theme_items)
+                    .separator_before(),
+                TitlebarMenuItem::new("帮助").action(5).separator_before(),
+                TitlebarMenuItem::new("关于").action(6),
+                TitlebarMenuItem::new("退出").action(7),
             ])
-            .on_item(move |index, window, cx| {
+            .open_submenu(self.menu_submenu)
+            .submenu_left(true)
+            .anchor_y(px(anchor_y))
+            .on_hover_item(move |index, _, cx| {
+                let _ = hover_weak.update(cx, |this, cx| this.open_menu_submenu(index, cx));
+            })
+            .on_close_submenu(move |_, cx| {
+                let _ = close_weak.update(cx, |this, cx| this.close_menu_submenu(cx));
+            })
+            .on_hover_leaf(move |action, entered, _, cx| {
+                // 只有“进入”需要预览；离开由子菜单面板的延迟收起统一还原
+                //（原版 `switchThemeMenu->hoveredThemeStr` 的去重语义）。
+                if !entered {
+                    return;
+                }
+                let Some(choice) = ThemeChoice::from_action(action) else {
+                    return;
+                };
+                let _ = leaf_weak.update(cx, |this, cx| this.preview_theme(choice, cx));
+            })
+            .on_item(move |action, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.menu_open = false;
-                    match index {
+                    this.menu_submenu = None;
+                    if let Some(choice) = ThemeChoice::from_action(action) {
+                        if choice == ThemeChoice::Custom {
+                            this.open_custom_theme_dialog(cx);
+                        } else {
+                            this.commit_theme(choice, cx);
+                            this.focus_active_terminal(window, cx);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    // 点其它菜单项前可能还停在主题子菜单上：先把预览还原。
+                    this.restore_theme_preview(cx);
+                    match action {
                         0 => this.open_new_window(cx),
                         1 => this.dialog = Some(DialogKind::Commands),
                         2 => this.dialog = Some(DialogKind::Remote),
                         3 => this.open_settings_dialog(window, cx),
-                        4 => this.dialog = Some(DialogKind::ThemeMenu),
                         5 => this.dialog = Some(DialogKind::Help),
                         6 => this.dialog = Some(DialogKind::About),
                         7 => cx.quit(),
@@ -2967,6 +3218,366 @@ impl MainWindow {
         self.modal(cx, "rename-dialog", body).into_any_element()
     }
 
+    /// 自定义主题编辑对话框（原版 `CustomThemeSettingDialog`）：
+    /// 439×113 预览区 + 标题风格单选 + 前景/背景/PS1/PS2 四色 + 取消/确定。
+    fn render_custom_theme_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(editor) = self.custom_theme.as_ref() else {
+            return div().into_any_element();
+        };
+        let draft = &editor.draft;
+        let dark_ui = cx.dtk_theme().color_type().is_dark();
+        let title_color = if dark_ui {
+            theme::Rgb::new(192, 198, 212)
+        } else {
+            theme::Rgb::new(0, 26, 46)
+        };
+        let frame_border = cx.dtk_palette().frame_border().to_hsla();
+        // ColorPushButton 边框：深色 20% 白 / 浅色 5% 黑。
+        let swatch_border = if dark_ui {
+            hsla(0.0, 0.0, 1.0, 0.2)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.05)
+        };
+        let scheme = &draft.scheme;
+
+        // 预览区：标题栏图片 + 终端背景 + PS1/前景/PS2 演示文本
+        //（原版 ThemePreviewArea 的 439×113 布局与示例文案）。
+        let preview = div()
+            .flex()
+            .flex_col()
+            .w(px(439.))
+            .h(px(113.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(frame_border)
+            .overflow_hidden()
+            .child(crate::icons::headbar(scheme.light_ui, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .bg(scheme.background.hsla())
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .pt(px(10.))
+                    .pl(px(10.))
+                    .font_family("Menlo")
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .text_color(scheme.colors[10].hsla())
+                            .child("hyde@hyde-PC"),
+                    )
+                    .child(
+                        div()
+                            .w(px(5.))
+                            .text_color(scheme.foreground.hsla())
+                            .child(":"),
+                    )
+                    .child(
+                        div()
+                            .w(px(65.))
+                            .text_color(scheme.colors[12].hsla())
+                            .child("~/Desktop "),
+                    )
+                    .child(
+                        div()
+                            .text_color(scheme.foreground.hsla())
+                            .child("$  sudo  apt  install  deepin-terminal"),
+                    ),
+            );
+
+        let light_weak = cx.weak_entity();
+        let dark_weak = cx.weak_entity();
+        let style_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .mt(px(28.))
+            .child(div().w(px(90.)).child("主题风格："))
+            .child(div().w(px(30.)))
+            .child(div().w(px(74.)).child(
+                RadioButton::new("custom-theme-style-light")
+                    .label("浅色")
+                    .checked(draft.light_ui())
+                    .on_change(move |checked, _, cx| {
+                        if !*checked {
+                            return;
+                        }
+                        let _ = light_weak.update(cx, |this, cx| {
+                            if let Some(editor) = this.custom_theme.as_mut() {
+                                editor.draft.set_light_ui(true);
+                            }
+                            cx.notify();
+                        });
+                    }),
+            ))
+            .child(div().w(px(24.)))
+            .child(div().w(px(74.)).child(
+                RadioButton::new("custom-theme-style-dark")
+                    .label("深色")
+                    .checked(!draft.light_ui())
+                    .on_change(move |checked, _, cx| {
+                        if !*checked {
+                            return;
+                        }
+                        let _ = dark_weak.update(cx, |this, cx| {
+                            if let Some(editor) = this.custom_theme.as_mut() {
+                                editor.draft.set_light_ui(false);
+                            }
+                            cx.notify();
+                        });
+                    }),
+            ));
+
+        // 四色按钮：外框 34×34 + 内缩 2px 色块（原版 ColorPushButton 28×28）。
+        let swatch_weak = cx.weak_entity();
+        let swatch = |id: &'static str, target: theme::CustomColor, color: theme::Rgb| {
+            let weak = swatch_weak.clone();
+            div()
+                .id(id)
+                .w(px(34.))
+                .h(px(34.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(swatch_border)
+                .p(px(2.))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(editor) = this.custom_theme.as_mut() {
+                            editor.picking = Some(target);
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(div().size_full().rounded(px(6.)).bg(color.hsla()))
+        };
+        let color_rows = div()
+            .flex()
+            .flex_col()
+            .mt(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(div().w(px(114.)).child("前景色："))
+                    .child(swatch(
+                        "custom-theme-foreground",
+                        theme::CustomColor::Foreground,
+                        draft.color(theme::CustomColor::Foreground),
+                    ))
+                    .child(div().w(px(62.)))
+                    .child(div().w(px(114.)).child("背景色："))
+                    .child(swatch(
+                        "custom-theme-background",
+                        theme::CustomColor::Background,
+                        draft.color(theme::CustomColor::Background),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .mt(px(14.))
+                    .child(div().w(px(114.)).child("提示符PS1："))
+                    .child(swatch(
+                        "custom-theme-ps1",
+                        theme::CustomColor::Ps1,
+                        draft.color(theme::CustomColor::Ps1),
+                    ))
+                    .child(div().w(px(62.)))
+                    .child(div().w(px(114.)).child("提示符PS2："))
+                    .child(swatch(
+                        "custom-theme-ps2",
+                        theme::CustomColor::Ps2,
+                        draft.color(theme::CustomColor::Ps2),
+                    )),
+            );
+
+        let close_weak = cx.weak_entity();
+        let cancel_weak = cx.weak_entity();
+        let confirm_weak = cx.weak_entity();
+        let body = div()
+            .flex()
+            .flex_col()
+            .w(px(459.))
+            .pb(px(11.))
+            .child(
+                // 标题栏：50 高，左侧留 50 占位（原版 logo 标签未设 pixmap），
+                // 标题居中，关闭按钮右侧。
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(50.))
+                    .child(div().w(px(50.)).h(px(50.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .text_size(px(14.))
+                            .text_color(title_color.hsla())
+                            .child("自定义主题"),
+                    )
+                    .child(
+                        IconButton::new("custom-theme-close", DtkIcon::from_theme("window-close"))
+                            .on_click(move |_, _, cx| {
+                                let _ = close_weak
+                                    .update(cx, |this, cx| this.cancel_custom_theme_dialog(cx));
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(px(10.))
+                    .child(preview)
+                    .child(style_row)
+                    .child(color_rows)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(9.))
+                            .mt(px(18.))
+                            .child(
+                                div().w(px(209.)).flex().child(
+                                    PushButton::new("custom-theme-cancel", "取 消")
+                                        .stretch()
+                                        .on_click(move |_, _, cx| {
+                                            let _ = cancel_weak.update(cx, |this, cx| {
+                                                this.cancel_custom_theme_dialog(cx)
+                                            });
+                                        }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(3.))
+                                    .h(px(28.))
+                                    .bg(cx.dtk_palette().item_background().to_hsla()),
+                            )
+                            .child(
+                                div().w(px(209.)).flex().child(
+                                    PushButton::suggest("custom-theme-confirm", "确 定")
+                                        .stretch()
+                                        .on_click(move |_, _, cx| {
+                                            let _ = confirm_weak.update(cx, |this, cx| {
+                                                this.confirm_custom_theme_dialog(cx)
+                                            });
+                                        }),
+                                ),
+                            ),
+                    ),
+            );
+
+        let dialog = self.modal(cx, "custom-theme-dialog", body);
+        if editor.picking.is_some() {
+            // 取色弹层盖在编辑对话框之上（原版 DColorDialog 是独立窗口）。
+            div()
+                .relative()
+                .size_full()
+                .child(dialog)
+                .child(self.render_custom_color_picker(cx))
+                .into_any_element()
+        } else {
+            dialog
+        }
+    }
+
+    /// 取色弹层（原版 `DColorDialog::getColor`）：6×8 色板 + 当前色预览。
+    fn render_custom_color_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(editor) = self.custom_theme.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(target) = editor.picking else {
+            return div().into_any_element();
+        };
+        let current = editor.draft.color(target);
+        let weak = cx.weak_entity();
+        let mut grid = div().flex().flex_col().gap(px(6.));
+        for row in CUSTOM_THEME_PALETTE {
+            let mut line = div().flex().flex_row().gap(px(6.));
+            for color in row {
+                let weak = weak.clone();
+                line = line.child(
+                    div()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(4.))
+                        .bg(color.hsla())
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 0.0, 0.2))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                if let Some(editor) = this.custom_theme.as_mut() {
+                                    editor.draft.set_color(target, color);
+                                    editor.picking = None;
+                                }
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            grid = grid.child(line);
+        }
+        let cancel_weak = cx.weak_entity();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(18.))
+            .w(px(300.))
+            .child(div().text_xl().child("选择颜色"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().child("当前颜色："))
+                    .child(
+                        div()
+                            .w(px(34.))
+                            .h(px(34.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(hsla(0.0, 0.0, 0.0, 0.2))
+                            .p(px(2.))
+                            .child(div().size_full().rounded(px(6.)).bg(current.hsla())),
+                    ),
+            )
+            .child(grid)
+            .child(
+                div().flex().justify_end().child(
+                    PushButton::new("custom-theme-color-cancel", "取 消").on_click(
+                        move |_, _, cx| {
+                            let _ = cancel_weak.update(cx, |this, cx| {
+                                if let Some(editor) = this.custom_theme.as_mut() {
+                                    editor.picking = None;
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ),
+            );
+        self.modal(cx, "custom-theme-color-dialog", body)
+            .into_any_element()
+    }
+
     fn open_popup(
         &mut self,
         kind: PopupKind,
@@ -3127,37 +3738,7 @@ impl MainWindow {
             Some(DialogKind::Remote) => self.render_remote_dialog(cx),
             Some(DialogKind::Commands) => self.render_commands_dialog(cx),
             Some(DialogKind::Help) => self.render_help_dialog(cx),
-            Some(DialogKind::ThemeMenu) => {
-                let weak = cx.weak_entity();
-                self.modal(
-                    cx,
-                    "theme-dialog",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .p(px(18.))
-                        .w(px(360.))
-                        .child(div().text_xl().child("主题"))
-                        .child(
-                            ListView::new(
-                                "theme-list",
-                                THEME_LABELS
-                                    .iter()
-                                    .map(|s| SharedString::from(s.to_string()))
-                                    .collect(),
-                            )
-                            .selected(Some(self.settings_theme))
-                            .width(320.0)
-                            .view_height(360.0)
-                            .on_select(move |index, _, cx| {
-                                let id = THEMES[*index.min(&(THEMES.len() - 1))];
-                                let _ = weak.update(cx, |this, cx| this.set_theme(id, cx));
-                            }),
-                        ),
-                )
-                .into_any_element()
-            }
+            Some(DialogKind::CustomTheme) => self.render_custom_theme_dialog(window, cx),
             Some(DialogKind::About) => {
                 let product_icon = crate::icons::app_icon(128.0, window, cx);
                 AboutDialog::new("about-dialog")
@@ -3543,6 +4124,17 @@ impl Render for MainWindow {
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = !this.menu_open;
                         this.dialog = None;
+                        this.custom_theme = None;
+                        if this.menu_open {
+                            this.menu_seq += 1;
+                            this.menu_submenu = None;
+                            // 系统主题可能在应用运行期间被改过：每次打开菜单
+                            // 重新取一次（原版 checkThemeItem 读 DTK 当前值）。
+                            this.system_light =
+                                theme::detect_system_light().unwrap_or(this.system_light);
+                        } else {
+                            this.restore_theme_preview(cx);
+                        }
                         cx.notify();
                     });
                 }
@@ -3700,11 +4292,15 @@ impl Render for MainWindow {
                     .bottom(px(0.))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _window, cx| {
                         this.menu_open = false;
+                        this.menu_submenu = None;
+                        this.restore_theme_preview(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _window, cx| {
                         this.menu_open = false;
+                        this.menu_submenu = None;
+                        this.restore_theme_preview(cx);
                         cx.stop_propagation();
                         cx.notify();
                     })),
@@ -3714,7 +4310,7 @@ impl Render for MainWindow {
                     .absolute()
                     .right(px(120.))
                     .top(px((tb_h - 1.0) as f32))
-                    .child(self.menu(cx)),
+                    .child(self.menu((tb_h - 1.0) as f32, cx)),
             );
         }
         root = root.child(self.render_dialog(window, cx));
@@ -3733,13 +4329,43 @@ impl Render for MainWindow {
         // Root），这里补回 Tab/Shift-Tab 逐焦点移动；终端聚焦时 Tab 先被
         // 终端消费（写入 PTY），不会走到这里。
         // 快捷键冲突提示是 DDialog 语义：Esc 关闭（设置对话框本身不响应 Esc）。
-        root.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        // 自定义主题对话框：Esc 先关取色弹层、再取消对话框（原版 keyPressEvent）；
+        // 回车等同“确定”（原版 DSuggestButton 是默认按钮）。
+        //
+        // 用捕获阶段：对话框打开时键盘焦点仍在终端，Escape 会被终端先消费
+        // （写入 PTY），冒泡阶段收不到。Tab 仍留在冒泡阶段——终端聚焦时
+        // Tab 必须写入 PTY，不能抢。
+        root = root.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
             if event.keystroke.key == "escape" && this.shortcut_conflict.is_some() {
                 this.shortcut_conflict = None;
                 cx.stop_propagation();
                 cx.notify();
                 return;
             }
+            if this.custom_theme.is_some() {
+                let picking = this
+                    .custom_theme
+                    .as_ref()
+                    .is_some_and(|editor| editor.picking.is_some());
+                if event.keystroke.key == "escape" {
+                    if picking {
+                        if let Some(editor) = this.custom_theme.as_mut() {
+                            editor.picking = None;
+                        }
+                        cx.notify();
+                    } else {
+                        this.cancel_custom_theme_dialog(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "enter" && !picking {
+                    this.confirm_custom_theme_dialog(cx);
+                    cx.stop_propagation();
+                }
+            }
+        }));
+        root.on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "tab" {
                 if event.keystroke.modifiers.shift {
                     window.focus_prev(cx);
