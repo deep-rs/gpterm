@@ -73,6 +73,9 @@ pub enum TerminalAction {
     /// 终端右键菜单即将弹出：原版 `customContextMenuCall` 里的
     /// `showPlugin(PLUGIN_TYPE_NONE)`，窗口侧收起搜索栏等插件面板。
     ContextMenuRequested,
+    /// 终端左键按下（原版 `TerminalDisplay::mousePressEvent` 的
+    /// `leftMouseClick`）：窗口侧收起查找栏与右侧插件。
+    LeftClicked,
     /// 右键菜单“编码”：打开编码面板（M7 实现具体切换）。
     OpenEncoding,
     /// 右键菜单“上传文件/下载文件”：仅远端会话出现（M7 接入 sz/rz）。
@@ -1528,9 +1531,11 @@ impl Terminal {
     /// 原版 `TermWidgetPage::handleFindNext/handleFindPrev` → `QTermWidget::search`。
     /// 搜索范围是全历史；next 从上次命中结束处继续，prev 从上次命中开始处往前找，
     /// 到端点回绕；命中后把该行滚到视口顶部并选中（高亮）。
-    pub fn find_next(&mut self, backwards: bool, cx: &mut Context<Self>) {
+    ///
+    /// 返回是否命中：窗口侧据此设置查找栏的 `setMismatchAlert` 告警态。
+    pub fn find_next(&mut self, backwards: bool, cx: &mut Context<Self>) -> bool {
         if self.search_query.is_empty() {
-            return;
+            return false;
         }
         let matches = search_term_matches(
             &self.term,
@@ -1544,16 +1549,17 @@ impl Terminal {
             .map(|found| if backwards { found.start } else { found.end })
             .unwrap_or(cursor);
         let Some(found) = pick_search_match(&matches, anchor, backwards) else {
-            // 原版 `noMatchFound`：清除旧选择（搜索框告警态待 dtk-gpui 支持）。
+            // 原版 `noMatchFound`：清除旧选择并给搜索框告警态。
             self.search_current = None;
             self.term.selection = None;
             cx.notify();
-            return;
+            return false;
         };
         self.search_current = Some(found);
         self.select_search_match(found);
         self.scroll_search_hit_to_top(found.start.line);
         cx.notify();
+        true
     }
 
     fn select_search_match(&mut self, found: SearchMatch) {
@@ -2603,6 +2609,9 @@ impl Render for Terminal {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
                 this.close_context_menu(cx);
                 this.focus_handle.focus(window, cx);
+                // 原版 TerminalDisplay::mousePressEvent 先 emit leftMouseClick：
+                // 窗口侧据此 showPlugin(NONE)，收起查找栏/右侧插件。
+                this.action(TerminalAction::LeftClicked, window, cx);
                 let mods = KeyModifiers {
                     control: event.modifiers.control,
                     shift: event.modifiers.shift,

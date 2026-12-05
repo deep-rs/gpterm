@@ -7,6 +7,7 @@ mod config;
 mod fonts;
 mod icons;
 mod keys;
+mod plugins;
 mod settings_ui;
 mod shortcuts;
 mod terminal;

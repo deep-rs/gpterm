@@ -4,10 +4,10 @@
 //! Main window shell: titlebar, tabs, split panes, menus, dialogs and panels.
 
 use crate::cli::Cli;
-use crate::config::{
-    CommandConfig, CommandEntry, ServerConfig, ServerEntry, Settings, WindowState,
-};
+use crate::config::{CommandConfig, ServerConfig, Settings, WindowState};
 use crate::fonts;
+use crate::keys;
+use crate::plugins::{self, ItemKind, PanelItem, PanelPage, PluginKind};
 use crate::settings_ui::{self, RowKind};
 use crate::shortcuts;
 use crate::terminal::{
@@ -21,22 +21,23 @@ use dtk_gpui::icons::DtkIcon;
 use dtk_gpui::theme::{ActiveDtkTheme, DtkTheme, SizeMode};
 use dtk_gpui::widgets::{
     AboutDialog, CheckBox, ComboBox, ComboBoxState, Dialog, DialogButton, IconButton,
-    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, ListView, PushButton, RadioButton,
-    ScrollArea, ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar,
-    TabBarState, TabItem, Titlebar, TitlebarMenu, TitlebarMenuItem, default_window_buttons,
-    line_edit,
+    KeySequenceEdit, KeySequenceEditState, KeySequenceEvent, PushButton, RadioButton, ScrollArea,
+    ScrollAreaState, SegmentedControl, SegmentedControlState, Slider, TabBar, TabBarState, TabItem,
+    Titlebar, TitlebarMenu, TitlebarMenuItem, alert_background, default_window_buttons,
+    floating_box_shadow, line_edit, line_edit_height_for, search_edit,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, SharedString, Styled, WeakEntity, Window, div,
-    hsla, px,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, Entity, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
 use gpui_kit::Focusable;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// 原版 `MAXWIDGETCOUNT`（src/main/windowsmanager.h）：达到上限后右键菜单
 /// 的新建标签页/分屏项置灰。原版是跨窗口全局计数，这里按窗口内终端数近似。
@@ -45,8 +46,6 @@ const MAX_TERMINAL_COUNT: usize = 190;
 #[derive(Clone)]
 enum DialogKind {
     Settings,
-    Remote,
-    Commands,
     RenameTab(usize),
     Help,
     About,
@@ -79,6 +78,24 @@ struct ShortcutConflict {
     before: &'static str,
     key: String,
     after: &'static str,
+}
+
+/// 右侧插件面板（原版 `RightPanel` + `RemoteManagementTopPanel` /
+/// `CustomCommandTopPanel` + `CommonPanel`）。
+struct PluginPanel {
+    kind: PluginKind,
+    /// 当前页（主列表或搜索结果）。
+    page: PanelPage,
+    /// 进入动画代次：每次打开/重开递增，重放 250ms 滑入。
+    enter_seq: usize,
+    /// 退出动画代次。
+    close_seq: usize,
+    closing: bool,
+    /// 页内切换：上一页 + 代次（`None` = 静止/动画结束）。
+    prev_page: Option<PanelPage>,
+    page_seq: usize,
+    /// 列表选中项（服务器连接/命令执行由 T23/T24 接入）。
+    selected: Option<usize>,
 }
 
 /// 自定义主题对话框的编辑态（原版 `CustomThemeSettingDialog` 的成员）。
@@ -501,12 +518,6 @@ struct Inputs {
     cursor_shape: Entity<SegmentedControlState>,
     /// 快捷键页每一行的 KeySequenceEdit（键 = 配置名 `terminal/copy`）。
     shortcuts: BTreeMap<String, Entity<KeySequenceEditState>>,
-    server_name: Entity<InputState>,
-    server_address: Entity<InputState>,
-    server_port: Entity<InputState>,
-    server_user: Entity<InputState>,
-    command_name: Entity<InputState>,
-    command_text: Entity<InputState>,
 }
 
 pub struct MainWindow {
@@ -542,15 +553,20 @@ pub struct MainWindow {
     popup_seq: usize,
     search_open: bool,
     search_input: Entity<InputState>,
-    search_case_sensitive: bool,
+    /// 查找栏无匹配告警（原版 `PageSearchBar::setNoMatchAlert`）。
+    find_alert: bool,
+    /// 当前右侧插件面板；`None` = 未打开。
+    plugin_panel: Option<PluginPanel>,
+    /// 面板内搜索框（原版 CommonPanel 的 `m_searchEdit`，打开时清空）。
+    panel_search: Entity<InputState>,
+    /// 搜索结果页的返回按钮焦点（原版 `onFocusInBackButton`）。
+    panel_back_focus: FocusHandle,
     /// 重命名对话框的两个格式输入（原版 TabRenameDlg 普通/远程两行）。
     rename_normal: Entity<InputState>,
     rename_remote: Entity<InputState>,
     inputs: Inputs,
     servers: ServerConfig,
     commands: CommandConfig,
-    selected_server: Option<usize>,
-    selected_command: Option<usize>,
     /// 当前是否“跟随系统”（DTK DConfig `themeType == 0` 且未选扩展主题）。
     follow_system: bool,
     /// 系统全局主题是否浅色（`org.deepin.dde.appearance/Global_Theme`）。
@@ -574,6 +590,7 @@ pub struct MainWindow {
     shortcut_conflict: Option<ShortcutConflict>,
     alert_text: String,
     _search_subscription: gpui_kit::Subscription,
+    _panel_search_subscription: gpui_kit::Subscription,
 }
 
 impl MainWindow {
@@ -709,12 +726,6 @@ impl MainWindow {
                 state
             }),
             shortcuts: shortcut_inputs,
-            server_name: make_input("", "名称", window, cx),
-            server_address: make_input("", "主机地址", window, cx),
-            server_port: make_input("22", "端口", window, cx),
-            server_user: make_input("root", "用户名", window, cx),
-            command_name: make_input("", "名称", window, cx),
-            command_text: make_input("", "命令", window, cx),
         };
         // 设置对话框即时生效（原版 DSettingsDialog 没有确定/取消，改动立刻写回）：
         // 下拉在选中变化时观察、滑杆订阅事件、文本在 Enter 提交（关闭对话框时
@@ -827,22 +838,49 @@ impl MainWindow {
         }));
 
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let panel_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索"));
+        let panel_back_focus = cx.focus_handle();
         let rename_normal = cx.new(|cx| InputState::new(window, cx).placeholder("%n:%d"));
         let rename_remote = cx.new(|cx| InputState::new(window, cx).placeholder("%U%h"));
         let search = search_input.clone();
         // 注意：订阅回调的第一个参数就是 MainWindow 的可变借用。
         // 这里不能再 `weak.update(...)` 原地更新自己，否则 GPUI 会报
         // “cannot update MainWindow while it is already being updated”。
+        //
+        // 原版 PageSearchBar 不实时搜索：输入只清告警（空串同时清选区），
+        // Enter / Shift+Enter（以及上/下按钮）才触发 QTermWidget::search。
         let search_subscription = cx.subscribe(&search_input, move |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let query = search.read(cx).value().to_string();
-                if let Some(term) = this.active_terminal() {
-                    term.update(cx, |term, cx| {
-                        term.set_search(query, this.search_case_sensitive, cx)
-                    });
+            match event {
+                InputEvent::Change => {
+                    this.find_alert = false;
+                    let query = search.read(cx).value().to_string();
+                    if query.is_empty() {
+                        // 原版 handleUpdateSearchKeyword：关键词清空时只清选区。
+                        if let Some(term) = this.active_terminal() {
+                            term.update(cx, |term, cx| {
+                                term.set_search(String::new(), plugins::FIND_CASE_SENSITIVE, cx)
+                            });
+                        }
+                    }
+                    cx.notify();
                 }
+                InputEvent::PressEnter { shift, .. } => {
+                    this.run_find(*shift, cx);
+                }
+                _ => {}
             }
         });
+        // 面板搜索框：只有 Enter 才进入搜索结果页（原版 DSearchEdit::returnPressed）。
+        let panel_input = panel_search.clone();
+        let panel_search_subscription =
+            cx.subscribe(&panel_search, move |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let filter = panel_input.read(cx).value().to_string();
+                    if !filter.is_empty() {
+                        this.open_panel_search(filter, cx);
+                    }
+                }
+            });
 
         // 原版把内置主题存进 expand_theme、Light/Dark 存进 theme，
         // 菜单勾选以 expand_theme 优先；“跟随系统”与系统浅/深由 DTK
@@ -873,15 +911,15 @@ impl MainWindow {
             popup_seq: 0,
             search_open: false,
             search_input,
-            // 原版搜索固定区分大小写（`Qt::CaseSensitive`），默认勾选保持一致。
-            search_case_sensitive: true,
+            find_alert: false,
+            plugin_panel: None,
+            panel_search,
+            panel_back_focus,
             rename_normal,
             rename_remote,
             inputs,
             servers: ServerConfig::load(),
             commands: CommandConfig::load(),
-            selected_server: None,
-            selected_command: None,
             follow_system: startup.follow_system,
             system_light: startup.system_light,
             menu_submenu: None,
@@ -894,6 +932,7 @@ impl MainWindow {
             shortcut_conflict: None,
             alert_text: String::new(),
             _search_subscription: search_subscription,
+            _panel_search_subscription: panel_search_subscription,
         };
         // 原版只有窗口首标签继承 CLI 的 TermProperties（含 KeepOpen 与 -C 脚本），
         // 之后新建的标签/分屏一律用默认属性（自动关闭）。
@@ -1029,6 +1068,8 @@ impl MainWindow {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 原版 beginAddTab：showPlugin(PLUGIN_TYPE_NONE)。
+        self.hide_plugin(false, window, cx);
         self.new_tab_with(LaunchOptions::default(), window, cx);
     }
 
@@ -1224,6 +1265,8 @@ impl MainWindow {
         if index >= self.tabs.len() {
             return;
         }
+        // 原版 closeTab：showPlugin(PLUGIN_TYPE_NONE)。
+        self.hide_plugin_deferred(cx);
         let terminals = {
             let mut out = Vec::new();
             self.tabs[index].root.collect_terminals(&mut out);
@@ -2095,18 +2138,18 @@ impl MainWindow {
                 self.open_rename_dialog(self.active_tab, window, cx);
             }
             TerminalAction::OpenFind => {
-                self.search_open = true;
-                cx.focus_view(&self.search_input, window);
-                cx.notify();
+                self.open_find_bar(window, cx);
             }
             // 原版 customContextMenuCall 里的 `showPlugin(PLUGIN_TYPE_NONE)`：
-            // 右键终端时收起搜索栏（只隐藏，不清空查询/高亮，与
-            // SearchBar_FocusOut 一致），焦点已由终端侧 setFocus 抢回。
+            // 右键终端时收起查找栏与右侧插件（只隐藏，不清查询/高亮）。
             TerminalAction::ContextMenuRequested => {
-                if self.search_open {
-                    self.search_open = false;
-                    cx.notify();
-                }
+                self.close_find_bar(false, window, cx);
+                self.hide_plugin(false, window, cx);
+            }
+            // 原版 TerminalDisplay 左键按下：`leftMouseClick` → showPlugin(NONE)。
+            TerminalAction::LeftClicked => {
+                self.close_find_bar(false, window, cx);
+                self.hide_plugin(false, window, cx);
             }
             // 编码面板与 sz/rz 传输是 M7 的范围：右键菜单入口先与原版一致，
             // 点击给出明确反馈而不是静默无响应。
@@ -2122,13 +2165,30 @@ impl MainWindow {
             TerminalAction::OpenSettings => {
                 self.open_settings_dialog(window, cx);
             }
+            // 原版右键菜单项/快捷键都走 showPlugin：快捷键在插件已显示时
+            // 收起（slotShortcutRemoteManage），右键路径因菜单弹出前已 showPlugin(NONE)
+            // 所以总是打开。两种入口都以“当前是否同一插件”判定。
             TerminalAction::OpenRemote => {
-                self.dialog = Some(DialogKind::Remote);
-                cx.notify();
+                if self
+                    .plugin_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.kind == PluginKind::Remote && !panel.closing)
+                {
+                    self.hide_plugin(true, window, cx);
+                } else {
+                    self.show_plugin(PluginKind::Remote, false, window, cx);
+                }
             }
             TerminalAction::OpenCommands => {
-                self.dialog = Some(DialogKind::Commands);
-                cx.notify();
+                if self
+                    .plugin_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.kind == PluginKind::Commands && !panel.closing)
+                {
+                    self.hide_plugin(true, window, cx);
+                } else {
+                    self.show_plugin(PluginKind::Commands, false, window, cx);
+                }
             }
             TerminalAction::OpenHelp => {
                 self.dialog = Some(DialogKind::Help);
@@ -2201,96 +2261,262 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn connect_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_server else {
-            self_alert(self, "请选择要连接的服务器", cx);
-            return;
-        };
-        let Some(server) = self.servers.servers.get(index).cloned() else {
-            return;
-        };
-        let port = if server.port == 0 { 22 } else { server.port };
-        let target = if server.user.is_empty() {
-            server.address.clone()
-        } else {
-            format!("{}@{}", server.user, server.address)
-        };
-        let command = vec!["ssh".to_string(), "-p".to_string(), port.to_string(), target];
-        self.new_tab_with(
-            LaunchOptions {
-                command: Some(command),
-                title: Some(server.name),
-                // 远程管理发起的会话（原版 remoteManagementPlugin 里
-                // `setIsConnectRemote(true)`）：右键菜单提供上传/下载。
-                remote: true,
-                ..LaunchOptions::default()
-            },
-            window,
-            cx,
-        );
-        self.dialog = None;
+    /// 原版快捷键是窗口级 QShortcut：焦点在插件面板/查找栏里时也要响应。
+    /// 这里用设置里的快捷键规格匹配（与终端 `matches()` 同一套规则）。
+    fn shortcut_matches(&self, name: &str, keystroke: &gpui_kit::Keystroke) -> bool {
+        keys::matches_shortcut(
+            self.settings.shortcut(name),
+            &keystroke.key.to_lowercase(),
+            keystroke.modifiers.control,
+            keystroke.modifiers.shift,
+            keystroke.modifiers.alt,
+            keystroke.modifiers.platform,
+        )
     }
 
-    fn run_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.selected_command else {
-            self_alert(self, "请选择要执行的命令", cx);
-            return;
-        };
-        let Some(entry) = self.commands.commands.get(index).cloned() else {
-            return;
-        };
-        let command = vec!["/bin/bash".to_string(), "-lc".to_string(), entry.command];
-        self.new_tab_with(
-            LaunchOptions {
-                command: Some(command),
-                title: Some(entry.name),
-                ..LaunchOptions::default()
-            },
-            window,
-            cx,
-        );
-        self.dialog = None;
-    }
-
-    fn add_server(&mut self, cx: &mut Context<Self>) {
-        let name = self.inputs.server_name.read(cx).value().to_string();
-        let address = self.inputs.server_address.read(cx).value().to_string();
-        if name.is_empty() || address.is_empty() {
-            return;
+    /// 原版 `refreshSearchState`：列表数量 >= 2 时显示搜索框。
+    /// 远程管理页总会加“分组/服务器”两个标签，因此搜索框恒显示。
+    fn panel_search_visible(&self, kind: PluginKind) -> bool {        match kind {
+            PluginKind::Remote => true,
+            PluginKind::Commands => self.commands.commands.len() >= 2,
         }
-        let port = self
-            .inputs
-            .server_port
-            .read(cx)
-            .value()
-            .parse()
-            .unwrap_or(22);
-        let user = self.inputs.server_user.read(cx).value().to_string();
-        self.servers.servers.push(ServerEntry {
-            name,
-            address,
-            port,
-            user,
-            ..ServerEntry::default()
-        });
-        self.servers.save();
-        self.selected_server = Some(self.servers.servers.len() - 1);
+    }
+
+    /// 原版 `MainWindow::showPlugin`：打开右侧插件；查找栏与插件互斥。
+    /// `focus_panel` 对应原版“调用时焦点不在终端”的 `bSetFocus`。
+    fn show_plugin(
+        &mut self,
+        kind: PluginKind,
+        focus_panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 原版 slotShowPluginChanged：显示插件时先隐藏查找栏。
+        self.search_open = false;
+        self.find_alert = false;
+        self.panel_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        match self.plugin_panel.as_mut() {
+            Some(panel) => {
+                // 原版每次 show() 都回到主页面、清空搜索并重放滑入。
+                panel.kind = kind;
+                panel.page = PanelPage::Manage;
+                panel.prev_page = None;
+                panel.selected = None;
+                panel.closing = false;
+                panel.enter_seq += 1;
+                panel.page_seq += 1;
+            }
+            None => {
+                self.plugin_panel = Some(PluginPanel {
+                    kind,
+                    page: PanelPage::Manage,
+                    enter_seq: 1,
+                    close_seq: 0,
+                    closing: false,
+                    prev_page: None,
+                    page_seq: 1,
+                    selected: None,
+                });
+            }
+        }
+        if focus_panel && self.panel_search_visible(kind) {
+            cx.focus_view(&self.panel_search, window);
+        } else {
+            self.focus_active_terminal(window, cx);
+        }
         cx.notify();
     }
 
-    fn add_command(&mut self, cx: &mut Context<Self>) {
-        let name = self.inputs.command_name.read(cx).value().to_string();
-        let command = self.inputs.command_text.read(cx).value().to_string();
-        if name.is_empty() || command.is_empty() {
+    /// 原版 `RightPanel::hideAnim`：250ms 滑出后隐藏；焦点回终端。
+    fn hide_plugin(&mut self, focus_terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.plugin_panel.as_mut() {
+            if panel.closing {
+                return;
+            }
+            panel.closing = true;
+            panel.close_seq += 1;
+            panel.prev_page = None;
+            let seq = panel.close_seq;
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this
+                        .plugin_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.closing && panel.close_seq == seq)
+                    {
+                        this.plugin_panel = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if focus_terminal {
+            self.focus_active_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 关闭标签等拿不到 `Window` 的路径：只启动退出动画，焦点帧末归还。
+    fn hide_plugin_deferred(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.plugin_panel.as_mut() else {
+            return;
+        };
+        if panel.closing {
             return;
         }
-        self.commands.commands.push(CommandEntry {
-            name,
-            command,
-            ..CommandEntry::default()
+        panel.closing = true;
+        panel.close_seq += 1;
+        panel.prev_page = None;
+        let seq = panel.close_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this
+                    .plugin_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.closing && panel.close_seq == seq)
+                {
+                    this.plugin_panel = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.focus_active_terminal_deferred(cx);
+        cx.notify();
+    }
+
+    /// 原版 `showCurSearchResult`：面板搜索框回车进入搜索结果页。
+    fn open_panel_search(&mut self, filter: String, cx: &mut Context<Self>) {
+        let Some(panel) = self.plugin_panel.as_mut() else {
+            return;
+        };
+        if panel.closing || matches!(panel.page, PanelPage::Search { .. }) {
+            return;
+        }
+        panel.prev_page = Some(panel.page.clone());
+        panel.page = PanelPage::Search { filter };
+        panel.selected = None;
+        panel.page_seq += 1;
+        let seq = panel.page_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(plugins::PAGE_ANIM_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(panel) = this.plugin_panel.as_mut() {
+                    if panel.page_seq == seq {
+                        panel.prev_page = None;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        // 原版 onFocusInBackButton：焦点落在返回键上。
+        self.focus_panel_back_deferred(cx);
+        cx.notify();
+    }
+
+    /// 搜索结果页返回主列表（原版 `showPrevPanel`）。
+    fn back_to_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.plugin_panel.as_mut() else {
+            return;
+        };
+        if panel.closing || matches!(panel.page, PanelPage::Manage) {
+            return;
+        }
+        let kind = panel.kind;
+        panel.prev_page = Some(panel.page.clone());
+        panel.page = PanelPage::Manage;
+        panel.selected = None;
+        panel.page_seq += 1;
+        let seq = panel.page_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(plugins::PAGE_ANIM_MS))
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Some(panel) = this.plugin_panel.as_mut() {
+                    if panel.page_seq == seq {
+                        panel.prev_page = None;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        // 原版 `showRemoteManagementPanel/showCustomCommandPanel` 会
+        // `refreshPanel()` → `clearSearchInfo()`，返回主列表时搜索框清空。
+        self.panel_search
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        if self.panel_search_visible(kind) {
+            cx.focus_view(&self.panel_search, window);
+        } else {
+            self.focus_active_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_panel_back_deferred(&self, cx: &mut Context<Self>) {
+        let handle = self.window_handle;
+        let focus = self.panel_back_focus.clone();
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle, move |_, window, cx| {
+                window.focus(&focus, cx);
+            });
         });
-        self.commands.save();
-        self.selected_command = Some(self.commands.commands.len() - 1);
+    }
+
+    /// 原版 `slotShortcutFind` / 右键“查找”：打开 PageSearchBar。
+    fn open_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 原版 showPlugin(SEARCHBAR)：右侧插件隐藏。
+        self.hide_plugin(false, window, cx);
+        self.search_open = true;
+        self.find_alert = false;
+        cx.focus_view(&self.search_input, window);
+        cx.notify();
+    }
+
+    /// 原版 SearchBar_Hide / FocusOut：只隐藏，不清查询与命中高亮。
+    fn close_find_bar(&mut self, focus_terminal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        self.search_open = false;
+        self.find_alert = false;
+        if focus_terminal {
+            self.focus_active_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 原版 `handleFindNext/handleFindPrev`：按钮/回车触发一次 QTermWidget 搜索；
+    /// 无匹配时给搜索框红色告警（`sig_noMatchFound` → `setMismatchAlert(true)`）。
+    fn run_find(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        if query.is_empty() {
+            self.find_alert = false;
+            cx.notify();
+            return;
+        }
+        let found = self
+            .active_terminal()
+            .map(|term| {
+                term.update(cx, |term, cx| {
+                    term.set_search(query, plugins::FIND_CASE_SENSITIVE, cx);
+                    term.find_next(backwards, cx)
+                })
+            })
+            .unwrap_or(false);
+        self.find_alert = !found;
         cx.notify();
     }
 
@@ -2373,8 +2599,8 @@ impl MainWindow {
                     this.restore_theme_preview(cx);
                     match action {
                         0 => this.open_new_window(cx),
-                        1 => this.dialog = Some(DialogKind::Commands),
-                        2 => this.dialog = Some(DialogKind::Remote),
+                        1 => this.show_plugin(PluginKind::Commands, true, window, cx),
+                        2 => this.show_plugin(PluginKind::Remote, true, window, cx),
                         3 => this.open_settings_dialog(window, cx),
                         5 => this.dialog = Some(DialogKind::Help),
                         6 => this.dialog = Some(DialogKind::About),
@@ -2387,58 +2613,514 @@ impl MainWindow {
             .into_any_element()
     }
 
-    fn render_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.weak_entity();
+    /// 右侧插件面板（原版 `RightPanel` + `RemoteManagementTopPanel` /
+    /// `CustomCommandTopPanel`）：260px 覆盖在终端区右侧，250ms OutQuad 滑入；
+    /// 页内切换 300ms（旧页往左/右移出、新页从另一侧进入）。
+    fn render_plugin_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.plugin_panel.as_ref() else {
+            return div().into_any_element();
+        };
+        let kind = panel.kind;
+        let page = panel.page.clone();
+        let prev_page = panel.prev_page.clone();
+        let page_seq = panel.page_seq;
+        let enter_seq = panel.enter_seq;
+        let close_seq = panel.close_seq;
+        let closing = panel.closing;
+        let selected = panel.selected;
+        let p = cx.dtk_palette().clone();
+        let width = plugins::PANEL_WIDTH as f32;
+
+        // 转场方向：主列表 → 搜索结果时新页自右进、旧页往左出；返回相反。
+        let direction = match &prev_page {
+            Some(PanelPage::Manage) => 1.0f32,
+            Some(PanelPage::Search { .. }) => -1.0f32,
+            None => 0.0,
+        };
+        let current = self.render_panel_page(kind, &page, selected, page_seq, window, cx);
+        let current_page = if direction == 0.0 {
+            div()
+                .absolute()
+                .size_full()
+                .child(current)
+                .into_any_element()
+        } else {
+            div()
+                .absolute()
+                .size_full()
+                .child(current)
+                .with_animation(
+                    ("panel-page-in", page_seq),
+                    Animation::new(Duration::from_millis(plugins::PAGE_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.left(px(direction * width * (1.0 - t))),
+                )
+                .into_any_element()
+        };
+        let prev = prev_page.as_ref().map(|prev| {
+            let out = self.render_panel_page(kind, prev, selected, page_seq, window, cx);
+            div()
+                .absolute()
+                .size_full()
+                .child(out)
+                .with_animation(
+                    ("panel-page-out", page_seq),
+                    Animation::new(Duration::from_millis(plugins::PAGE_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.left(px(-direction * width * t)),
+                )
+                .into_any_element()
+        });
+
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.base().to_hsla());
+        if let Some(prev) = prev {
+            body = body.child(prev);
+        }
+        body = body.child(current_page);
+
+        let layer = div()
+            .id(("plugin-panel", enter_seq))
+            // 面板本体没有鼠标处理器，只有 id 不会生成 hitbox（gpui 的
+            // `should_insert_hitbox`），点击会穿透到下层终端并触发
+            // `leftMouseClick` 收起面板。occlude 让整块面板挡住下层点击，
+            // 面板内的输入框/按钮仍有自己的 hitbox，交互不受影响。
+            .occlude()
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .w(px(width))
+            .child(body);
+        if closing {
+            layer
+                .with_animation(
+                    ("panel-slide-out", close_seq),
+                    Animation::new(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.right(px(-width * t)),
+                )
+                .into_any_element()
+        } else {
+            layer
+                .with_animation(
+                    ("panel-slide-in", enter_seq),
+                    Animation::new(Duration::from_millis(plugins::PANEL_ANIM_MS))
+                        .with_easing(plugins::ease_out_quad),
+                    move |el, t| el.right(px(-width * (1.0 - t))),
+                )
+                .into_any_element()
+        }
+    }
+
+    fn render_panel_page(
+        &self,
+        kind: PluginKind,
+        page: &PanelPage,
+        selected: Option<usize>,
+        page_seq: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match page {
+            PanelPage::Manage => self.render_manage_page(kind, selected, page_seq, window, cx),
+            PanelPage::Search { filter } => {
+                self.render_search_page(kind, filter, selected, page_seq, window, cx)
+            }
+        }
+    }
+
+    /// `CommonPanel` 主列表页：搜索框（按需显示）+ 列表/空态 + 底部按钮。
+    fn render_manage_page(
+        &self,
+        kind: PluginKind,
+        selected: Option<usize>,
+        page_seq: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items = match kind {
+            PluginKind::Remote => plugins::remote_manage_items(&self.servers),
+            PluginKind::Commands => plugins::command_items(&self.commands),
+        };
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .pt(px(plugins::SPACE as f32))
+            .pb(px(plugins::SPACE as f32))
+            .gap(px(plugins::SPACE as f32));
+        // 原版 `refreshSearchState`：列表数量 >= 2 时显示搜索框；远程管理页
+        // 恒有两个标签，所以搜索框总在。
+        if self.panel_search_visible(kind) {
+            page = page.child(
+                div()
+                    .px(px(plugins::SPACE as f32))
+                    .h(px(line_edit_height_for(cx) as f32))
+                    .child(search_edit(&self.panel_search, cx).w_full()),
+            );
+        }
+        if items.is_empty() {
+            page = page.child(self.render_panel_empty(kind, window, cx));
+        } else {
+            let list_id = match kind {
+                PluginKind::Remote => "panel-remote-list",
+                PluginKind::Commands => "panel-command-list",
+            };
+            let mut column = div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .gap(px(plugins::SPACE as f32));
+            for (index, item) in items.iter().enumerate() {
+                column = column.child(self.render_panel_item(
+                    item,
+                    index,
+                    kind,
+                    page_seq,
+                    selected == Some(index),
+                    window,
+                    cx,
+                ));
+            }
+            page = page.child(
+                div()
+                    .id((list_id, page_seq))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px(px(plugins::SPACE as f32))
+                    .child(column),
+            );
+        }
+        // 原版按钮行：边距 10、按钮间距 10；按钮按可用宽度等分。
+        let buttons = match kind {
+            PluginKind::Remote => div()
+                .flex()
+                .gap(px(plugins::SPACE as f32))
+                .px(px(plugins::SPACE as f32))
+                .child(PushButton::new("panel-add-server", "添加服务器").stretch())
+                .child(PushButton::new("panel-add-group", "添加分组").stretch())
+                .into_any_element(),
+            PluginKind::Commands => div()
+                .px(px(plugins::SPACE as f32))
+                .child(PushButton::new("panel-add-command", "添加命令").stretch())
+                .into_any_element(),
+        };
+        page.child(buttons).into_any_element()
+    }
+
+    /// 空列表插图（原版 `m_backLayout`：88×88 图 + T6 文案，上下留白居中）。
+    fn render_panel_empty(
+        &self,
+        kind: PluginKind,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
         div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(plugins::SPACE as f32))
+            .child(crate::icons::panel_empty_icon(
+                kind == PluginKind::Commands,
+                window,
+            ))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .text_color(p.text().to_hsla())
+                    .child(kind.empty_text()),
+            )
+            .into_any_element()
+    }
+
+    /// 搜索结果页（`RemoteManagementSearchPanel` / `CustomCommandSearchRstPanel`）：
+    /// 返回键 + “搜索：过滤词”标签 + 结果列表。
+    fn render_search_page(
+        &self,
+        kind: PluginKind,
+        filter: &str,
+        selected: Option<usize>,
+        page_seq: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items = match kind {
+            PluginKind::Remote => plugins::remote_search_items(&self.servers, filter, None),
+            PluginKind::Commands => plugins::command_search_items(&self.commands, filter),
+        };
+        let p = cx.dtk_palette().clone();
+        let label_color = plugins::search_label_color(cx.dtk_is_dark());
+        let back_focused = self.panel_back_focus.is_focused(window);
+        let back_weak = cx.weak_entity();
+        let back_focus = self.panel_back_focus.clone();
+        let back = div()
+            .id("panel-back")
+            .track_focus(&back_focus)
+            .focusable()
+            .w(px(36.))
+            .h(px(36.))
+            .rounded(px(8.))
+            .when(back_focused, |d| {
+                d.border_2().border_color(p.highlight().to_hsla())
+            })
+            .child(
+                IconButton::new("panel-back-button", DtkIcon::from_theme("go-previous"))
+                    .circle(false)
+                    .on_click(move |_, window, cx| {
+                        let _ = back_weak.update(cx, |this, cx| this.back_to_panel(window, cx));
+                    }),
+            );
+        let header = div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .h(px(40.))
-            .px(px(12.))
-            .bg(cx.dtk_palette().window().to_hsla())
-            .border_b_1()
-            .child(line_edit(&self.search_input, cx).w(px(280.)))
+            .h(px(36.))
+            .pl(px(plugins::SPACE as f32))
+            .child(back)
             .child(
-                CheckBox::new("search-case")
-                    .label("区分大小写")
-                    .checked(self.search_case_sensitive)
-                    .on_change(move |checked, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.search_case_sensitive = *checked;
-                            if let Some(term) = this.active_terminal() {
-                                let query = this.search_input.read(cx).value().to_string();
-                                term.update(cx, |term, cx| term.set_search(query, *checked, cx));
-                            }
-                            cx.notify();
-                        });
-                    }),
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .max_w(px(plugins::TEXT_MAX_WIDTH as f32))
+                            .text_size(px(15.))
+                            .text_ellipsis_middle()
+                            .text_color(label_color)
+                            .child(plugins::search_label(filter)),
+                    ),
+            );
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .pt(px(plugins::SPACE as f32))
+            .gap(px(plugins::SPACE as f32))
+            .child(header);
+        let list_id = match kind {
+            PluginKind::Remote => "panel-remote-search-list",
+            PluginKind::Commands => "panel-command-search-list",
+        };
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(plugins::SPACE as f32));
+        for (index, item) in items.iter().enumerate() {
+            column = column.child(self.render_panel_item(
+                item,
+                index,
+                kind,
+                page_seq,
+                selected == Some(index),
+                window,
+                cx,
+            ));
+        }
+        page = page.child(
+            div()
+                .id((list_id, page_seq))
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .px(px(plugins::SPACE as f32))
+                .child(column),
+        );
+        page.into_any_element()
+    }
+
+    /// 单个列表条目（原版 `ItemWidget`）：
+    /// - 标签行（分组/服务器）：40px 高、透明底、T7 单行；
+    /// - 条目/分组：60px（紧凑 52）高、Base+ItemBackground 圆角底；图标 44，
+    ///   两行文本（T7/T8），文本宽 138、超出省略；悬停换 ObviousBackground。
+    fn render_panel_item(
+        &self,
+        item: &PanelItem,
+        index: usize,
+        kind: PluginKind,
+        page_seq: usize,
+        selected: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let compact = matches!(cx.dtk_theme().size_mode(), SizeMode::Compact);
+        if matches!(item.kind, ItemKind::GroupLabel | ItemKind::ItemLabel) {
+            return div()
+                .h(px(plugins::LABEL_HEIGHT as f32))
+                .w(px(plugins::ITEM_WIDTH as f32))
+                .flex()
+                .items_center()
+                .text_size(px(if compact { 16. } else { 15. }))
+                .text_color(p.text().to_hsla())
+                .child(
+                    div()
+                        .max_w(px(plugins::TEXT_MAX_WIDTH as f32))
+                        .text_ellipsis()
+                        .child(item.title.clone()),
+                )
+                .into_any_element();
+        }
+        let height = if compact {
+            plugins::ITEM_HEIGHT_COMPACT
+        } else {
+            plugins::ITEM_HEIGHT
+        };
+        let icon = match item.kind {
+            ItemKind::Group => {
+                crate::icons::panel_item_icon("dt_server_group", cx.dtk_is_dark(), 44., window)
+            }
+            _ => match kind {
+                PluginKind::Remote => {
+                    crate::icons::panel_item_icon("dt_server", cx.dtk_is_dark(), 44., window)
+                }
+                PluginKind::Commands => {
+                    crate::icons::panel_item_icon("dt_command", cx.dtk_is_dark(), 44., window)
+                }
+            },
+        };
+        let hover = p.obvious_background().to_hsla();
+        let highlight = p.highlight().to_hsla();
+        div()
+            .id(("panel-item", page_seq * 1000 + index))
+            .w(px(plugins::ITEM_WIDTH as f32))
+            .h(px(height as f32))
+            .flex()
+            .items_center()
+            .rounded(px(8.))
+            .bg(p.item_background().to_hsla())
+            .hover(move |s| s.bg(hover))
+            .when(selected, move |d| {
+                d.border_2().border_color(highlight)
+            })
+            .child(
+                div()
+                    .w(px(60.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon),
             )
             .child(
-                PushButton::new("search-prev", "上一个")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(term) = this.active_terminal() {
-                            term.update(cx, |term, cx| term.find_next(true, cx));
-                        }
-                    })),
+                div()
+                    .w(px(138.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .max_w(px(138.))
+                            .text_size(px(if compact { 16. } else { 15. }))
+                            .text_ellipsis()
+                            .child(item.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(138.))
+                            .text_size(px(if compact { 15. } else { 14. }))
+                            .text_color(p.text_tips().to_hsla())
+                            .text_ellipsis()
+                            .child(item.subtitle.clone()),
+                    ),
             )
-            .child(
-                PushButton::new("search-next", "下一个")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(term) = this.active_terminal() {
-                            term.update(cx, |term, cx| term.find_next(false, cx));
-                        }
-                    })),
+            .into_any_element()
+    }
+
+    /// 原版 `PageSearchBar`（DFloatingWidget）：382×62（含 6px 阴影边距），
+    /// 停在终端区右上角；body 透明，只有阴影 + 搜索框 + 上/下按钮。
+    /// 搜索框 264×36；两个 36×36 非 flat 方形图标按钮；输入不自动查找。
+    fn render_search_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mode = cx.dtk_theme().size_mode();
+        let compact = matches!(mode, SizeMode::Compact);
+        let (bar_w, bar_h, shadow_margin, margins, spacing, btn_w, btn_h, icon) = if compact {
+            // 紧凑：363×40，阴影边距 3，内容边距 11/0/10/0，间距 9，按钮 24×22。
+            (
+                363.0f32, 40.0f32, 3.0f32, (11.0f32, 0.0f32, 10.0f32, 0.0f32), 9.0f32,
+                24.0f32, 22.0f32, 12.0f32,
             )
+        } else {
+            (
+                plugins::FIND_BAR_WIDTH as f32,
+                plugins::FIND_BAR_HEIGHT as f32,
+                6.0f32,
+                (7.0f32, 7.0f32, 7.0f32, 7.0f32),
+                10.0f32,
+                plugins::COMMON_HEIGHT as f32,
+                plugins::COMMON_HEIGHT as f32,
+                16.0f32,
+            )
+        };
+        let input = search_edit(&self.search_input, cx);
+        let input = if self.find_alert {
+            // 原版 `setNoMatchAlert`：DAlertControl 把输入底色切成告警色。
+            input.bg(alert_background(&p).to_hsla())
+        } else {
+            input
+        };
+        div()
+            .id("find-bar")
+            // 同右侧面板：浮动条本体要挡住下层终端的点击，否则点空白处
+            // 会穿透并触发终端左键收起查找栏。
+            .occlude()
+            .absolute()
+            .right(px(0.))
+            .top(px(0.))
+            .w(px(bar_w))
+            .h(px(bar_h))
+            .shadow(vec![floating_box_shadow(mode)])
+            .p(px(shadow_margin))
+            .opacity(0.9)
             .child(
-                IconButton::new("search-close", DtkIcon::from_theme("window-close"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.search_open = false;
-                        if let Some(term) = this.active_terminal() {
-                            term.update(cx, |term, cx| term.set_search(String::new(), false, cx));
-                        }
-                        cx.focus_view(&term_handle(this), window);
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .size_full()
+                    .pl(px(margins.0))
+                    .pr(px(margins.2))
+                    .pt(px(margins.1))
+                    .pb(px(margins.3))
+                    .gap(px(spacing))
+                    .child(div().flex_1().min_w(px(0.)).child(input))
+                    .child(
+                        div()
+                            .w(px(btn_w))
+                            .h(px(btn_h))
+                            .child(
+                                IconButton::new("find-prev", DtkIcon::from_theme("go-up"))
+                                    .flat(false)
+                                    .circle(false)
+                                    .icon_size(px(icon))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_find(true, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(btn_w))
+                            .h(px(btn_h))
+                            .child(
+                                IconButton::new("find-next", DtkIcon::from_theme("go-down"))
+                                    .flat(false)
+                                    .circle(false)
+                                    .icon_size(px(icon))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_find(false, cx);
+                                    })),
+                            ),
+                    ),
             )
             .into_any_element()
     }
@@ -2982,113 +3664,6 @@ impl MainWindow {
                     )),
             )
             .into_any_element()
-    }
-
-    fn render_remote_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.weak_entity();
-        let items: Vec<SharedString> = self
-            .servers
-            .servers
-            .iter()
-            .map(|s| SharedString::from(format!("{}  {}@{}:{}", s.name, s.user, s.address, s.port)))
-            .collect();
-        let selected = self.selected_server;
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(18.))
-            .w(px(620.))
-            .child(div().text_xl().child("远程管理"))
-            .child(
-                div().flex().gap(px(12.))
-                    .child(
-                        ListView::new("server-list", items)
-                            .selected(selected)
-                            .width(360.0)
-                            .view_height(180.0)
-                            .on_select(move |index, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.selected_server = Some(*index);
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div().flex().flex_col().gap(px(6.))
-                            .child(dialog_field(&self.inputs.server_name, 220., cx))
-                            .child(dialog_field(&self.inputs.server_address, 220., cx))
-                            .child(div().flex().gap(px(4.))
-                                .child(dialog_field(&self.inputs.server_user, 105., cx))
-                                .child(dialog_field(&self.inputs.server_port, 60., cx)))
-                            .child(PushButton::new("server-add", "添加").on_click(cx.listener(|this, _, _, cx| {
-                                this.add_server(cx);
-                            }))),
-                    ),
-            )
-            .child(
-                div().flex().justify_end().gap(px(8.))
-                    .child(PushButton::new("remote-close", "关闭").on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(PushButton::suggest("remote-connect", "连接").on_click(cx.listener(|this, _, window, cx| {
-                        this.connect_server(window, cx);
-                    }))),
-            );
-        self.modal(cx, "remote-dialog", body).into_any_element()
-    }
-
-    fn render_commands_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
-        let weak = cx.weak_entity();
-        let items: Vec<SharedString> = self
-            .commands
-            .commands
-            .iter()
-            .map(|c| SharedString::from(format!("{}  {}", c.name, c.command)))
-            .collect();
-        let selected = self.selected_command;
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(18.))
-            .w(px(620.))
-            .child(div().text_xl().child("自定义命令"))
-            .child(
-                div().flex().gap(px(12.))
-                    .child(
-                        ListView::new("command-list", items)
-                            .selected(selected)
-                            .width(360.0)
-                            .view_height(180.0)
-                            .on_select(move |index, _, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.selected_command = Some(*index);
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        div().flex().flex_col().gap(px(6.))
-                            .child(dialog_field(&self.inputs.command_name, 220., cx))
-                            .child(dialog_field(&self.inputs.command_text, 220., cx))
-                            .child(PushButton::new("command-add", "添加").on_click(cx.listener(|this, _, _, cx| {
-                                this.add_command(cx);
-                            }))),
-                    ),
-            )
-            .child(
-                div().flex().justify_end().gap(px(8.))
-                    .child(PushButton::new("command-close", "关闭").on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })))
-                    .child(PushButton::suggest("command-run", "执行").on_click(cx.listener(|this, _, window, cx| {
-                        this.run_command(window, cx);
-                    }))),
-            );
-        self.modal(cx, "commands-dialog", body).into_any_element()
     }
 
     fn render_help_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3735,8 +4310,6 @@ impl MainWindow {
         match self.dialog.as_ref() {
             None => div().into_any_element(),
             Some(DialogKind::Settings) => self.render_settings_dialog(cx),
-            Some(DialogKind::Remote) => self.render_remote_dialog(cx),
-            Some(DialogKind::Commands) => self.render_commands_dialog(cx),
             Some(DialogKind::Help) => self.render_help_dialog(cx),
             Some(DialogKind::CustomTheme) => self.render_custom_theme_dialog(window, cx),
             Some(DialogKind::About) => {
@@ -3981,10 +4554,6 @@ fn half_screen_size_for(app: &App) -> (f64, f64) {
     )
 }
 
-fn term_handle(this: &MainWindow) -> Entity<Terminal> {
-    this.active_terminal().expect("no active terminal")
-}
-
 /// 一个标签页里还有前台进程在跑的终端数（原版 `runningTerminalCount`）。
 fn running_terminal_count(tab: &TabState, cx: &App) -> usize {
     let mut terminals = Vec::new();
@@ -4120,12 +4689,15 @@ impl Render for MainWindow {
             .separator_visible(true)
             .on_menu({
                 let weak = weak.clone();
-                move |_, cx| {
+                move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = !this.menu_open;
                         this.dialog = None;
                         this.custom_theme = None;
                         if this.menu_open {
+                            // 原版 slotOptionButtonPressed 先 showPlugin(NONE)。
+                            this.close_find_bar(false, window, cx);
+                            this.hide_plugin(false, window, cx);
                             this.menu_seq += 1;
                             this.menu_submenu = None;
                             // 系统主题可能在应用运行期间被改过：每次打开菜单
@@ -4257,9 +4829,6 @@ impl Render for MainWindow {
                 this.drag_pending = false;
             }))
             .child(titlebar);
-        if self.search_open {
-            root = root.child(self.render_search_bar(cx));
-        }
         // 终端右键菜单展开时本层不能裁切：菜单比终端区高时允许盖到标题栏。
         let any_context_menu = self
             .tabs
@@ -4274,7 +4843,16 @@ impl Render for MainWindow {
         if !any_context_menu {
             content = content.overflow_hidden();
         }
-        root = root.child(content.child(panes));
+        content = content.child(panes);
+        // 查找栏与右侧插件面板都浮在终端区上（原版都挂在 TermWidgetPage /
+        // centralWidget 内），不挤压终端布局。
+        if self.search_open {
+            content = content.child(self.render_search_bar(cx));
+        }
+        if self.plugin_panel.is_some() {
+            content = content.child(self.render_plugin_panel(window, cx));
+        }
+        root = root.child(content);
         if self.menu_open {
             // Transparent full-window scrim behind the popup: it swallows
             // every pointer event so the terminal/dialogs underneath never
@@ -4335,7 +4913,7 @@ impl Render for MainWindow {
         // 用捕获阶段：对话框打开时键盘焦点仍在终端，Escape 会被终端先消费
         // （写入 PTY），冒泡阶段收不到。Tab 仍留在冒泡阶段——终端聚焦时
         // Tab 必须写入 PTY，不能抢。
-        root = root.capture_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+        root = root.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" && this.shortcut_conflict.is_some() {
                 this.shortcut_conflict = None;
                 cx.stop_propagation();
@@ -4361,6 +4939,65 @@ impl Render for MainWindow {
                 }
                 if event.keystroke.key == "enter" && !picking {
                     this.confirm_custom_theme_dialog(cx);
+                    cx.stop_propagation();
+                }
+            }
+            // 原版全局 Esc（`MainWindow::eventFilter`）：菜单/对话框打开时不处理；
+            // 有查找栏或右侧插件时收起。焦点在终端上时 Esc 继续传给终端（不消费），
+            // 焦点在面板/查找栏时先 focusCurrentPage 再消费。
+            if event.keystroke.key == "escape"
+                && this.dialog.is_none()
+                && !this.menu_open
+                && this.popup_menu.is_none()
+                && (this.plugin_panel.is_some() || this.search_open)
+            {
+                let terminal_focused = this
+                    .active_terminal()
+                    .is_some_and(|term| term.read(cx).focus_handle(cx).is_focused(window));
+                this.close_find_bar(false, window, cx);
+                this.hide_plugin(false, window, cx);
+                if !terminal_focused {
+                    this.focus_active_terminal(window, cx);
+                    cx.stop_propagation();
+                }
+                cx.notify();
+            }
+            // 焦点在插件面板/查找栏时，窗口级快捷键（原版 QShortcut）仍要可用：
+            // 查找栏与右侧插件互斥，插件快捷键按原版 slotShortcut* 折叠/展开。
+            let terminal_focused = this
+                .active_terminal()
+                .is_some_and(|term| term.read(cx).focus_handle(cx).is_focused(window));
+            if !terminal_focused
+                && this.dialog.is_none()
+                && !this.menu_open
+                && this.popup_menu.is_none()
+                && (this.plugin_panel.is_some() || this.search_open)
+            {
+                let focus_panel = this.plugin_panel.is_some() || this.search_open;
+                if this.shortcut_matches("terminal/find", &event.keystroke) {
+                    this.open_find_bar(window, cx);
+                    cx.stop_propagation();
+                } else if this.shortcut_matches("advanced/custom_command", &event.keystroke) {
+                    let open = this
+                        .plugin_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.kind == PluginKind::Commands && !panel.closing);
+                    if open {
+                        this.hide_plugin(true, window, cx);
+                    } else {
+                        this.show_plugin(PluginKind::Commands, focus_panel, window, cx);
+                    }
+                    cx.stop_propagation();
+                } else if this.shortcut_matches("advanced/remote_management", &event.keystroke) {
+                    let open = this
+                        .plugin_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.kind == PluginKind::Remote && !panel.closing);
+                    if open {
+                        this.hide_plugin(true, window, cx);
+                    } else {
+                        this.show_plugin(PluginKind::Remote, focus_panel, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }

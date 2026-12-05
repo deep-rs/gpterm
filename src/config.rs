@@ -614,10 +614,14 @@ impl ServerConfig {
         }
     }
 
+    /// 增删改服务器时由 T23 调用；当前管理面板只读，先保留写回实现。
+    #[allow(dead_code)]
     pub fn save(&self) {
         Self::save_to(self, &Self::path());
     }
 
+    /// 同上（T23 增删改服务器）。
+    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) {
         let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for server in &self.servers {
@@ -694,10 +698,14 @@ impl CommandConfig {
         Self { commands }
     }
 
+    /// 增删改服务器时由 T23 调用；当前管理面板只读，先保留写回实现。
+    #[allow(dead_code)]
     pub fn save(&self) {
         Self::save_to(self, &Self::path());
     }
 
+    /// 同上（T23 增删改服务器）。
+    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) {
         let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
         for command in &self.commands {
@@ -750,6 +758,9 @@ pub(crate) fn parse_ini_sections(text: &str) -> Vec<(String, Vec<(String, String
     sections
 }
 
+/// 原版 INI 写回（server-config/command-config）；管理面板增删改在 T23/T24 接入前
+/// 仅由 `save_to` 使用，构建期先按未调用处理。
+#[allow(dead_code)]
 fn write_ini_sections(path: &Path, sections: &BTreeMap<String, Vec<(String, String)>>) {
     // 自定义命令/远程管理用原版 SettingIO 的 `key = value` 风格。
     let _ = write_ini_sections_with(path, sections, " = ");

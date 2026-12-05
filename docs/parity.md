@@ -64,16 +64,17 @@
 | 4.5 | 快捷键查看/修改/冲突检测/恢复默认 | `src/settings/shortcutmanager.cpp` | `src/shortcuts.rs`、`src/keys.rs`、`src/app.rs` | ✅ | T20：设置页快捷键行改为原版 KeySequenceEdit（点击录制，DKeyLabel 胶囊显示，未绑定显示「输入新快捷键」）；录制完成按原版 `createShortcutEditOptionHandle` 处理——`Esc` 取消还原、`Backspace` 清空并写 `shortcut_null`、其余先 `checkShortcutValid` 再 `setValue`。校验顺序与文案对齐：单键仅 F1–F12（`^F[0-9]{1,2}$`）、小键盘 `Num*` 拒绝、内置占用（F1/Ctrl+C/Ctrl+D/Shift+Ins/Ctrl+Ins/Alt+M）、与设置内其它 `shortcuts.*`（`converUpToDown` 归一：`Ctrl+Shift+!`≡`Ctrl+Shift+1`、`Ctrl+Shift+?`≡`Ctrl+Shift+/`，按名字跳过自身）及 `command-config.conf` 自定义命令快捷键比较；冲突弹“快捷键<红色按键>已被占用，请重新设置”/“<按键>为无效快捷键，请重新设置”（图文案取原版 zh_CN，按键 Shift 符号在提示里换数字、Return→Enter），确定/Esc 关闭。改键即时写盘并推给所有终端；`shortcut_null`/空值不参与匹配。顺带补齐内置 Ins 复制粘贴与 `switch_label_win_N` 走配置（第 9 个在标签数 >9 时选最后一个），`matches_shortcut` 支持 Qt 键名（Ins/Del/PgUp…）、GPUI 符号名（slash/minus…）与 Meta/Super。单测 12 项 `shortcut_manager_*`；Xvfb+kwin 实测冲突/无效单键/内置/自定义命令冲突弹窗与还原、F5 单键通过、Backspace 清空、Esc 取消、改键即时生效（新建标签页 Ctrl+Alt+N、切换标签 1 Ctrl+Alt+1）、旧键失效、重启保持、恢复默认回默认键。已知差异：GPUI/X11 把数字小键盘报成主键盘数字（`kp_` 前缀被去掉），录制层无法生成 `Num*`，小键盘拒绝只在配置校验层生效 |
 | 4.6 | 设置项默认值与原版一致 | `settings.cpp`、`default-config.json` | `src/config.rs` `Settings::default`、`defaults` | ✅ | T19：逐项对齐原版 `default-config.json`——透明度 100/模糊关、标签标题 `%w`/`%U%h`、光标形状 0（方块）与闪烁、选中即复制、不设置光标位置、历史 5000、`scroll_on_key/output`、Ctrl 滚轮缩放、`opacity_on_ctrl_shift_updown`、启动模式 normal、雷神隐藏关/动画 9、Shell `$SHELL`、ctrl flow 关、debuginfod 开（默认 URL）、快捷键表（含原版拼写 `horionzal_split`）；`settings_ui_defaults_match_default_config` 与 `config_compat_settings_roundtrip_all_options` 校验；字体默认（T15）不变 |
 
-## 五、远程管理与自定义命令
+## 五、远程管理、自定义命令与页面查找
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 5.1 | 远程管理面板（分组、搜索、增删改） | `src/remotemanage/*` | `src/app.rs` `render_remote_dialog` | 🟡 | 现为简化对话框 |
-| 5.2 | 服务器字段（地址/用户/端口/密码/私钥/编码/分组） | `serverconfigoptdlg.cpp`、`groupconfigoptdlg.cpp` | `src/config.rs` | 🟡 | |
-| 5.3 | 连接与执行（ssh 参数拼装、密码注入） | `serverconfigmanager.cpp` | `src/app.rs` `connect_server` | 🟡 | |
+| 5.1 | 远程管理面板框架与搜索 | `src/views/rightpanel.cpp`、`views/commonpanel.cpp`、`remotemanage/*` | `src/app.rs` `render_plugin_panel`、`src/plugins.rs` | 🟡 | T22：260px 面板覆盖在终端区右侧（不挤压终端），250ms OutQuad 滑入/滑出；管理页=顶 10 + 搜索框 36（左右 10）+ 列表 + 按钮行 36（边距 10、两个按钮等分）+ 底 10；列表项宽 220（6.5.22 固定值）、高 60/紧凑 52、图标 44，文本两行 T7/T8、宽 138 末端省略，悬停 ObviousBackground；按原版 ListView comparator 排序（GroupLabel→Group→ItemLabel→Item，同类型标题升序），组副标题固定英文 “N server”。搜索框仅 Enter 进入结果页（300ms 左右滑页，旧页反向移出），匹配组名或服务器名/用户名/地址（忽略大小写）；结果页=返回键（聚焦时 Highlight 描边）+“搜索：过滤词”（40% alpha、中间省略）+ 结果列表，返回时清空搜索框并把焦点交回搜索框。空态按原版 88×88 图 + 文案（远程页恒有分组/服务器标签，实际不可达）。已知差异：条目连接、悬停编辑/删除按钮与底部“添加服务器/添加分组”动作属 T23，当前只渲染不执行；列表项暂不支持键盘上下/Enter 焦点导航 |
+| 5.2 | 服务器字段（地址/用户/端口/密码/私钥/编码/分组） | `serverconfigoptdlg.cpp`、`groupconfigoptdlg.cpp` | `src/config.rs` | 🟡 | 读写/往返已兼容，编辑对话框随 T23 |
+| 5.3 | 连接与执行（ssh 参数拼装、密码注入） | `serverconfigmanager.cpp` | — | 🟡 | T23 接入；T22 已移除旧占位连接对话框 |
 | 5.4 | `server-config.conf` INI 分组兼容 | `serverconfigmanager.cpp` | `src/config.rs` | ✅ | 原版分组 `user@host@port@name` 与全部键，旧三段分组兼容，含往返测试 |
-| 5.5 | 自定义命令面板（分组、搜索、增删改） | `src/customcommand/*` | `src/app.rs` `render_commands_dialog` | 🟡 | 现为简化对话框 |
+| 5.5 | 自定义命令面板框架与搜索 | `src/customcommand/*` | `src/app.rs` `render_plugin_panel`、`src/plugins.rs` | 🟡 | T22：与远程管理共用右侧面板框架；条目=名称 + `Utils::converDownToUp` 后的快捷键（Shift 组合显示上档符号），按名称升序；命令数 >=2 显示搜索框，0 条显示空态（command.svg + “未添加自定义命令”），“添加命令”按钮占满整行；搜索匹配名称/命令文本/快捷键（忽略大小写）。已知差异：条目执行命令、悬停编辑/删除按钮与“添加命令”动作属 T24；搜索页点击条目执行命令同样待 T24 |
 | 5.6 | `command-config.conf` 兼容 | `customcommandplugin.cpp` | `src/config.rs` | ✅ | 原版分组（命令名）与 Command/Shortcut 键，含往返测试 |
+| 5.7 | 终端页浮动查找栏 PageSearchBar | `views/pagesearchbar.cpp`、`termwidgetpage.cpp` | `src/app.rs` `render_search_bar`、`src/terminal.rs` `find_next` | ✅ | T22：382×62（含 6px 阴影边距、7px 内边距、10px 间距）浮在终端区右上角，body 透明 + 浮动阴影；搜索框 264×36（带搜索图标与清空钮）+ 向上/向下 36×36 非 flat 方形按钮；输入不自动查找，Enter 下一个 / Shift+Enter 上一个（按钮同语义），空串不动作；无匹配时输入框切 DAlertControl 告警底色（dark #432726），继续输入清告警并清选区；Esc、终端左键/右键、打开右侧插件、新建/关闭标签都收起；与右侧插件互斥，焦点在面板/查找栏时窗口捕获层仍响应查找/自定义命令/远程管理快捷键（原版 QShortcut 语义） |
 
 ## 六、系统集成 / 打包 / 其他
 

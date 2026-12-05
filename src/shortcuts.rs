@@ -45,6 +45,21 @@ const MESSAGE_REPLACEMENTS: [(&str, &str); 10] = [
     ("Return", "Enter"),
 ];
 
+/// 原版 `Utils::converDownToUp`：带 Shift 的组合把基准字符换成上档符号，
+/// 用于自定义命令列表的第二行（`Ctrl+Shift+1` → `Ctrl+Shift+!`）。
+///
+/// 原版对整串做 `QString::replace`（不限于末字符），这里保持一致。
+pub fn display_shortcut(spec: &str) -> String {
+    if !spec.contains("Shift") && !spec.contains("shift") {
+        return spec.to_string();
+    }
+    let mut out = spec.to_string();
+    for (down, up) in CONVERSION_DOWN.chars().zip(CONVERSION_UP.chars()) {
+        out = out.replace(down, &up.to_string());
+    }
+    out
+}
+
 /// 设置表里的 DSettings 键（`shortcuts.terminal.copy`）→ 配置段键
 /// （`terminal/copy`，`Settings::shortcuts` 的存储格式）。
 pub fn config_name(dsettings_key: &str) -> String {
@@ -395,5 +410,16 @@ mod tests {
         assert!(is_disabled(SHORTCUT_NULL));
         assert!(is_disabled("  "));
         assert!(!is_disabled("Ctrl+Shift+T"));
+    }
+
+    #[test]
+    fn display_shortcut_matches_conver_down_to_up() {
+        // 无 Shift 原样返回（即使含数字）。
+        assert_eq!(display_shortcut("Ctrl+1"), "Ctrl+1");
+        // 带 Shift 时上档符号替换。
+        assert_eq!(display_shortcut("Ctrl+Shift+1"), "Ctrl+Shift+!");
+        assert_eq!(display_shortcut("Ctrl+Shift+/"), "Ctrl+Shift+?");
+        assert_eq!(display_shortcut("Ctrl+Shift+L"), "Ctrl+Shift+L");
+        assert_eq!(display_shortcut(""), "");
     }
 }

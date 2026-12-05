@@ -2,7 +2,7 @@
   "version": 2,
   "project": "deepin-terminal",
   "created": "2026-12-03T14:42:35+08:00",
-  "updated": "2026-12-05T09:12:53+08:00",
+  "updated": "2026-12-05T10:49:19+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 30
+    "used_rounds": 32
   },
   "milestones": [
     {
@@ -707,7 +707,7 @@
       "id": "T22",
       "title": "右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）",
       "milestone": "M6",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T19"
       ],
@@ -731,7 +731,7 @@
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:46+08:00",
-      "updated": "2026-12-03T14:43:46+08:00"
+      "updated": "2026-12-05T09:16:06+08:00"
     },
     {
       "id": "T23",
@@ -756,12 +756,12 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-12-03T14:43:46+08:00",
-      "updated": "2026-12-03T14:43:46+08:00"
+      "updated": "2026-12-05T10:46:48+08:00"
     },
     {
       "id": "T24",

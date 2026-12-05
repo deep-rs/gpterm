@@ -29,7 +29,7 @@
 - [ ] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
 ## 当前焦点
 - 当前里程碑：M6
-- 下一步精确动作：T21 已完成（主题子菜单含浅色/深色/跟随系统、Theme1–10、9 套动态配色与自定义主题；悬停预览/离开还原、勾选态、写回 `config.conf` 与 DConfig `themeType`；自定义主题对话框对齐 `CustomThemeSettingDialog` 并保存 `customTheme.colorscheme`）。下一步 **M6/T22 右侧插件面板框架与搜索（CommonPanel/PageSearchBar）**——先按 6.5.22 的 `src/views/commonpanel.*`、`pagesearchbar.*` 与 remote/customcommand 面板搭右侧滑出框架与搜索，分组/增删改/连接留给 T23/T24。`docs/parity.md` 4.3/4.4 已更新。
+- 下一步精确动作：T22 已完成（右侧 260px 滑出面板框架 + 远程/自定义命令管理页与搜索结果页 + PageSearchBar 浮动查找栏；`src/plugins.rs` 承载条目模型/匹配/排序/度量，`docs/parity.md` 5.1/5.5/5.7 已更新）。下一步 **M6/T23 远程管理 1:1（分组/搜索/增删改/认证字段/连接命令）**：补 `ServerConfigOptDlg`/`GroupConfigOptDlg` 等价编辑对话框、条目悬停编辑/删除按钮与分组页、`添加服务器/添加分组` 动作，以及 ssh 连接命令拼装/密码注入；面板条目点击与键盘上下/Enter 导航一并接上。之后 T24 自定义命令面板（增删改/执行）。
 - M5 遗留差异（不阻塞 M6）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（不阻塞 M6）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
@@ -37,9 +37,9 @@
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T19 DSettingsDialog 等价设置界面：补齐全部设置项与布局
-- [x] T20 快捷键管理器：查看/修改/冲突检测/恢复默认
-- [x] T21 主题系统对齐：跟随系统/浅深/10 内置/自定义主题编辑与预览
+- [x] T22 右侧插件面板框架与搜索（对齐 CommonPanel/PageSearchBar）
+- [ ] T23 远程管理 1:1：分组/搜索/增删改/认证字段/连接命令
+- [ ] T24 自定义命令 1:1：分组/搜索/增删改/执行目标
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -59,6 +59,8 @@
 - 2026-12-04 M5/T19 完成（dtk-gpui `a3cb49e` + 本仓 `822a91c`，手工 Xvfb 验收）：DSettingsDialog 全量对齐——原版语义勘误：**无确定/取消，修改即时生效**（非 HANDOFF-012 猜的“确定写回/取消丢弃”），只有底部“恢复默认”（`settings->reset()` 全量重置，含主题回 Dark、字体回退）。`src/settings_ui.rs` 用静态描述表固化 190px 导航（基础/高级两级分组）+ 内容区全部行几何（分组标题 16 MEDIUM + 分隔线、子分组 14 MEDIUM 缩进、行 label 2/5 + 控件 3/5），`settings_ui_covers_every_default_config_option` 与 `assets/default-config.json` 双向校验；`Settings` 新增 special_characters/set_cursor_position/opacity_on_ctrl_shift_updown/window_auto_hide_raytheon/quake_animation_duration/enable_ctrl_flow/enable_debuginfod/debuginfod_urls，默认值逐项对齐（`Settings::defaults` 常量 + `reset_to_defaults` 保留未知键），新增 3 项 config 往返/默认测试。交互：勾选/下拉/分段控件/滑杆即时写盘并经 `apply_settings_live` 推给所有终端；文本框 Enter/失焦/关闭对话框（标题栏 X、菜单关闭）flush 提交。**坑**：dtk-gpui Slider 不派发事件，透明度/雷神动画必须 `cx.observe(SliderState)`；`InputEvent` 无 Submit，提交用 `PressEnter{..}|Blur`；ComboBox 长列表（字体 >10 项）原先不可达，给 dtk-gpui 补弹层滚动（popup_offset、滚轮、绝对索引、滚动条手柄，356 项测试）。其它：标签标题格式“插入”占位符菜单；Shell 下拉读 `/etc/shells`（`$SHELL` 不在列表时仍保留）；窗口启动模式写 `window_normal|window_maximum|fullscreen|split_screen`；debuginfod URL 行随开关显隐并重排；快捷键页只读（编辑归 T20）。Xvfb+kwin 实测分组导航/全部控件即时落盘（含 opacity=57、font_size=20 关闭 flush、字体 Source Han Mono 弹层滚动选中）、debuginfod 显隐、恢复默认、重启持久化；无合成器会话隐藏透明度/模糊行（T13 路径复验）。已知差异：快捷键页只列当前绑定不可改（T20）；“插入”在光标处追加；设置对话框不支持 ESC 关闭（原版 DSettingsDialog 也不响应 ESC，符合）。
 - 2026-12-04 M5/T20 完成（dtk-gpui 未改仓库接口，仅 KeySequenceEdit 提示可定制；本仓待提交，手工 Xvfb 验收）：快捷键管理器——新增 `src/shortcuts.rs`（`config_name`、`is_disabled`/`shortcut_null`、`check_shortcut`、`conflict_message_parts`；单键仅 F1–F12、`Num*` 拒绝、内置 F1/Ctrl+C/Ctrl+D/Shift+Ins/Ctrl+Ins/Alt+M、设置内 `converUpToDown` 归一与自定义命令冲突）；`keys::matches_shortcut` 重写为 Qt/GPUI 键名与 Shift 符号归一，`shortcut_null` 永不匹配；设置页 33 行改用 dtk-gpui `KeySequenceEdit`（点击录制、DKeyLabel 胶囊、`输入新快捷键` 提示），事件经 `cx.defer` 回窗口（组件 update 内同步派发，直接读会 double-lease），按原版 `editingFinished` 处理 Esc 取消/Backspace 清空/校验后写回，冲突弹红色按键提示层（确定或 Esc 关闭），改动即时 `apply_settings_live` 推给所有终端；`reset_to_defaults` + `sync_settings_dialog` 恢复默认与重开同步。顺带补齐内置 Ins 复制粘贴；`switch_label_win_N` 从写死 Ctrl+Shift+数字改为读配置（9 且标签数 >9 选最后一个）。95 项单测（+12 `shortcut_manager_*`）/ dtk-gpui 356 项 / `check.sh`；Xvfb+kwin 实测冲突/无效单键/内置/自定义命令、F5 允许、Backspace/Esc、改键即时生效与旧键失效、重启保持、恢复默认。已知差异：GPUI/X11 键名把数字小键盘 `kp_` 前缀去掉，录制层无法生成 `Num*`（拒绝只在配置校验层生效）。
 - 2026-12-05 M5/T21 完成（dtk-gpui `2b92816` + 本仓 `d13eceb`，M5 关闭，手工 Xvfb 验收）：主题系统对齐——`src/theme.rs` 重写：10 套内置（Theme1–10，Elementary…One light）+ 9 套动态配色（BlackOnRandomLight…Ubuntu）+ 自定义主题；`menu_items` 按原版 `addThemeMenuItems` 顺序生成（浅色/深色/跟随系统 → 分隔线 → 内置 → 动态 → 自定义），勾选态按原版 `checkThemeItem`。选择写回 `basic.interface.theme`（仅 Light/Dark）与 `expand_theme`（内置名/动态名/`customTheme.colorscheme` 绝对路径），并写 DTK DConfig `org.deepin.terminal/org.deepin.dtk.preference/themeType`（0 跟随/1 浅/2 深）；跟随系统读 `org.deepin.dde.appearance/Global_Theme` 解析明暗。**坑**：DConfig 应用 id 是 `org.deepin.terminal`（不是 deepin-terminal）；还原预览必须用 `committed_scheme()`（跟随系统按系统色型解析），否则还原成错误色型；Esc 必须在 `capture_key_down` 处理（终端冒泡阶段消费 Escape）；菜单每次打开用唯一 id 重置滚动/悬停状态。dtk-gpui `TitlebarMenu` 新增 `on_hover_leaf`、`anchor_y`（子菜单纵向翻转）、`max_height`（滚动兜底）。自定义主题对话框对齐 `CustomThemeSettingDialog`（459×378、439×113 预览、浅/深 RadioButton、前景/背景/PS1/PS2 四色 + 6×8 调色板），确定写 `customTheme.colorscheme` 并即时切换、重启保持。102 项单测（+7）/ dtk-gpui 全过 / `check.sh`；Xvfb+kwin 截图 00–42 实测主题提交/勾选/悬停预览与还原/子菜单翻转滚动/自定义编辑保存/重启/Esc 两级关闭/跟随系统。已知差异：动态配色 9 套按社区版始终显示（原版专业版隐藏）；取色用固定色板（无任意 RGB/HSV）；跟随系统不监听系统色型实时变化；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）。
+
+- 2026-12-05 M6/T22 完成（手工 Xvfb 验收，改动待提交）：右侧插件面板与查找栏框架——`src/plugins.rs` 固化 RightPanel/CommonPanel/ListView/PageSearchBar 的度量与纯逻辑（面板 260、250ms/300ms OutQuad、项 220×60/52、图标 44、标签 40、文本 138、查找栏 382×62、6px 阴影边距/7px 内边距/10 间距、搜索匹配与 comparator 排序）；`src/app.rs` 用 `PluginPanel{kind,page,prev_page,seq}` + `with_animation` 实现滑入/滑出与页内左右转场，管理页/搜索结果页/空态、面板搜索框（仅 Enter）、返回键（track_focus + Highlight 描边）、浮动 PageSearchBar（透明 body + 阴影、DAlertControl 告警底色、Enter/Shift+Enter、Esc/终端左键/右键/打开插件收起、与面板互斥）。**坑 1**：gpui 只有 `id` 不会生成 hitbox，面板/查找栏本体必须 `.occlude()`，否则点击穿透到终端触发 `leftMouseClick` 收起面板。**坑 2**：查找快捷键键名是 `terminal/find`（不是 advanced/find）；焦点在面板/查找栏时在 root capture 层补响应查找/自定义命令/远程管理快捷键（原版 QShortcut 窗口级语义）。`Terminal::find_next` 改为返回命中 bool 供告警态，`TerminalAction::LeftClicked` 由左键按下发出。`docs/parity.md` 五、拆出 5.1/5.5/5.7；已知差异：条目点击（连接/执行）、悬停编辑/删除按钮、底部添加按钮动作与列表键盘导航留 T23/T24。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
