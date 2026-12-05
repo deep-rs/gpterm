@@ -1091,7 +1091,8 @@ impl MainWindow {
         let launch = LaunchOptions {
             command: cli.command.clone(),
             workdir: cli.workdir.clone(),
-            title: cli.title.clone(),
+            // 原版命令行没有 -t/--title；标题只由标题格式与 shell 标题决定。
+            title: None,
             script: cli.script.clone(),
             exit_policy: ExitPolicy::new(cli.keep_open),
             remote: false,

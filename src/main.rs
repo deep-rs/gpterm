@@ -222,25 +222,34 @@ fn open_terminal_window(
 fn main() {
     // 原版 main()：先把 dsg-terminal-exec:// 转成 `-e`，并在未指定工作目录时
     // 补当前目录；这串参数也用于转发给已运行实例。
-    let launch_args = single_instance::normalize_launch_args(
-        std::env::args().skip(1).collect::<Vec<_>>(),
-    );
+    let mut raw_args = std::env::args();
+    // QCommandLineParser 的 usage 行使用 argv[0]（原版 showHelp 同）。
+    let program = raw_args
+        .next()
+        .unwrap_or_else(|| "deepin-terminal".to_string());
+    let launch_args = single_instance::normalize_launch_args(raw_args.collect::<Vec<_>>());
     let cli = cli::parse_from(launch_args.clone());
-    if cli.help {
-        cli::print_help();
-        return;
-    }
-    if cli.version {
-        println!("deepin-terminal {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    // 原版 `optWindowState`：非法值 `parser.showHelp(); qApp->quit();`
-    // （QCommandLineParser::showHelp 以 0 退出）。
+    // 原版 `optWindowState` 的非法值检查发生在 parser.process 之前：
+    // `-m` 缺值（value="") 或非法值都打印 help 并以 0 退出。
     if let Some(raw) = cli.window_mode.as_deref() {
         if WindowMode::from_cli(raw).is_none() {
-            cli::print_help();
+            cli::print_help(&program);
             return;
         }
+    }
+    // parser.process：解析错误优先于 version/help（stderr + 退出 1）。
+    if let Some(error) = cli.error.as_deref() {
+        eprintln!("deepin-terminal: {error}");
+        std::process::exit(1);
+    }
+    // 原版 process 先处理 version，再处理 help/help-all。
+    if cli.version {
+        cli::print_version();
+        return;
+    }
+    if cli.help || cli.help_all {
+        cli::print_help(&program);
+        return;
     }
     let settings = Settings::load();
     // 原版 `Settings` 构造首次运行会创建 customTheme.colorscheme
@@ -278,15 +287,10 @@ fn main() {
         let scheme = scheme.clone();
         cx.spawn(async move |cx| {
             while let Ok(raw) = entry_rx.recv().await {
+                // 原版 `Service::EntryTerminal` 以 appControl=false 调用
+                // parseCommandLine：不再处理 help/version，也不校验 `-m`；
+                // 即使解析报错也继续按已解析出的属性建窗。
                 let cli = cli::parse_from(raw);
-                if cli.help || cli.version {
-                    continue;
-                }
-                if let Some(mode) = cli.window_mode.as_deref() {
-                    if WindowMode::from_cli(mode).is_none() {
-                        continue;
-                    }
-                }
                 let settings = settings.clone();
                 let scheme = scheme.clone();
                 cx.update(|cx| {

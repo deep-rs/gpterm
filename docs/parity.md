@@ -80,7 +80,7 @@
 
 | # | 功能 | 原版文件 | 本仓落点 | 状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | 🟡 | T10 接入 `-e/--execute`（隐含 keep-open）、`-C/--run-script`、`--keep-open`；T18 接入 `-m/--window-mode`（含 `--window-mode=`；非法值打印 help）；T25 补齐 `-e` 首参二次拆分、`-e` 优先于 `--execute` 且重复取首个；`-q/--quake-mode` 待 T27（当前被忽略） |
+| 6.1 | CLI 全选项（-w/-m/-e/-C/-q/--keep-open） | `src/common/utils.cpp` `parseCommandLine` | `src/cli.rs` | ✅ | T26：按 Qt5 `QCommandLineParser`（`ParseAsCompactedShortOptions`）逐项对齐——选项集合仅 `-w/--work-directory`、`-m/--window-mode`、`-e/--execute`、`-C/--run-script`、`-q/--quake-mode`、`--keep-open`、`-h/--help`、`--help-all`、`-v/--version`；支持 `--name=value`、紧凑短选项（`-mnormal`/`-w/tmp`/`-qe echo`）、重复值 last-wins、值选项无条件吞下一个 token、`--` 终止选项；`-e` 仍按原版 `parseExecutePara` 用精确 token 截取命令并在下一个已知选项处停止，仅首参 `parseNestedQString` 拆分。帮助/版本/错误文案与 Qt zh_CN 输出逐字节一致（除 argv[0]）：`--help`/`--help-all` 退出 0，`-v` 输出 `deepin-terminal 6.6.0`，未知选项/缺值/异常值写 stderr 并退出 1，非法 `-m`/`-m` 缺值打印 help 退出 0（原版 `showHelp` 在 `parser.process` 前）。移除 6.5.22 没有的 `-t/--title` 与 `--workdir` 别名。`-q` 已解析，雷神窗口本身 T27 接入。单测 15 项；Xvfb+隔离 bus 实测 `-e`/`-C`/`--keep-open`/`-w`/URL 转发、非法/未知参数不转发、服务入口不校验 help/m 均建窗 |
 | 6.2 | 桌面文件、图标、配色安装 | `src/assets/*`、`misc/` | `assets/`、`debian/rules` | 🟡 | 图标/配色已安装 |
 | 6.3 | i18n（中英翻译） | `translations/` | — | ⬜ | M8 |
 | 6.4 | deb 打包 6.6.0 | `debian/` | `debian/` | 🟡 | 打包脚本已就绪，版本待升 |
@@ -89,7 +89,7 @@
 ## 已知重点差异（按优先级）
 
 1. **配置兼容（M2 已解决，保留历史）**：原移植曾有 `ConfigStore` 只识别斜杠段、`server-config.conf` 写成 TOML、自定义主题读 `custom-theme.conf` 三处问题；M2 已改为 DSettings 点号段/斜杠段双读、`server-config.conf` 原版 INI 分组、`customTheme.colorscheme` + `expand_theme` 路径，并有原版 fixtures 往返测试（T22/T23/T24 的 `command-config.conf`/`server-config.conf` 兼容延续该结论）。
-2. **CLI 选项缺失（M7）**：`-q/--quake-mode` 尚未解析（T18 已接入 `-m/--window-mode`；T25 已对齐 `-e` 首参拆分与优先级，`-C/--keep-open/-w` 已接入）。
+2. **CLI 边角差异（T26）**：`-q/--quake-mode` 已解析，但雷神窗口在 T27 接入前仍按普通窗口启动（临时差异）。原版 `parseExecutePara` 只认精确 token `-e`/`--execute`，因此 `-efoo`、`-e=foo`、`--execute=foo`、`-qe echo` 会误把全部参数当命令（甚至试图执行程序自身）；本移植按 Qt 解析出的值作为命令，不复制该缺陷。
 3. **多窗口偏移（T25 观察）**：新建/DBus 转发窗口都用固定 48px 偏移，同一进程连续打开多个窗口会落在同一位置；原版把新窗口交给窗管 placement。有窗管时窗管可能自动错开，纯 Xvfb（无窗管）下完全重叠。
 4. **编码切换与 sz/rz 上传下载（M7）**：右键菜单入口已按原版对齐（T14），编码面板、上传/下载的实际功能尚未实现（点击给出“尚未实现”提示）。
 5. **主题（T21 已知差异）**
