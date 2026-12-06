@@ -32,7 +32,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderState, SliderValue};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Entity, FocusHandle,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle,
     FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
     Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
@@ -205,6 +205,31 @@ enum PopupKind {
     InsertSettings(usize),
 }
 
+/// 分屏线拖动（原版 `QSplitter` handle 拖拽）：只记录起始状态，
+/// 移动时按容器像素跨度换算比例。`path` 是分屏树内该内部节点的下标路径。
+#[derive(Clone)]
+struct SplitDrag {
+    tab: usize,
+    path: Vec<usize>,
+    vertical: bool,
+    start_pos: f32,
+    start_ratio: f32,
+    span: f32,
+}
+
+/// 拖动后的分屏比例：按像素位移线性换算，并保证两侧至少
+/// [`SPLIT_MIN_PANE_PX`]（窗口极窄时退化为 5%/95%）。
+fn split_ratio_from_drag(start_ratio: f32, delta: f32, span: f32) -> f32 {
+    if span <= 0.0 {
+        return start_ratio;
+    }
+    let min = (SPLIT_MIN_PANE_PX / span).min(0.45);
+    (start_ratio + delta / span).clamp(min, 1.0 - min)
+}
+
+/// 分屏两侧最小可见像素（原版 QSplitter 由子控件 minimumSize 约束）。
+const SPLIT_MIN_PANE_PX: f32 = 40.0;
+
 #[derive(Clone, Copy)]
 struct PopupMenuState {
     kind: PopupKind,
@@ -307,6 +332,9 @@ struct SplitNode<T> {
     children: Vec<SplitNode<T>>,
     vertical: bool,
     active: usize,
+    /// 第一/第二个孩子的空间比例（原版 `QSplitter::setSizes`）。
+    /// 拖分屏线时更新；新建分屏默认 0.5（QSplitter 平均分配）。
+    ratio: f32,
 }
 
 impl<T: Clone> SplitNode<T> {
@@ -317,6 +345,7 @@ impl<T: Clone> SplitNode<T> {
             children: Vec::new(),
             vertical: true,
             active: 0,
+            ratio: 0.5,
         }
     }
 
@@ -350,6 +379,7 @@ impl<T: Clone> SplitNode<T> {
             let old = SplitNode::pane(self.pane_id, self.terminal.clone());
             self.children = vec![old, new_node];
             self.vertical = vertical;
+            self.ratio = 0.5;
             // 原版 `createSubSplit` 里 `setCurrentTerminal(newTerm)`：新分屏
             // 创建后立即成为当前工作区并获得焦点。
             self.active = 1;
@@ -363,6 +393,21 @@ impl<T: Clone> SplitNode<T> {
             return true;
         }
         false
+    }
+
+    /// 按路径设置内部节点的分屏比例（空路径=当前节点）；叶节点忽略。
+    fn set_ratio_at(&mut self, path: &[usize], ratio: f32) -> bool {
+        if self.is_pane() {
+            return false;
+        }
+        if path.is_empty() {
+            self.ratio = ratio.clamp(0.05, 0.95);
+            return true;
+        }
+        let Some(child) = self.children.get_mut(path[0]) else {
+            return false;
+        };
+        child.set_ratio_at(&path[1..], ratio)
     }
 
     /// 移除指定叶窗格；分屏容器只剩一个孩子时把该孩子提升上来
@@ -640,6 +685,8 @@ pub struct MainWindow {
     /// the first motion so a plain click or a titlebar double-click is not
     /// consumed by the WM.
     drag_pending: bool,
+    /// 正在拖动的分屏线（原版 QSplitter handle 拖拽）。
+    split_drag: Option<SplitDrag>,
     menu_open: bool,
     dialog: Option<DialogKind>,
     /// 标签右键菜单 / 重命名“插入”菜单（同一时刻最多一个）。
@@ -1065,6 +1112,7 @@ impl MainWindow {
             quake_was_active: false,
             restore_bounds: None,
             drag_pending: false,
+            split_drag: None,
             menu_open: false,
             dialog: None,
             popup_menu: None,
@@ -1220,6 +1268,26 @@ impl MainWindow {
             self.bind_terminal_handlers(&terminal, cx);
         }
         self.sync_tab_state(cx);
+    }
+
+    /// 接管拖入的单个标签（跨窗口合并，原版 `insertFromMimeData`）：
+    /// 保留终端实体/分屏树，只把窗口侧回调改指本窗口，插到 `index` 并选中。
+    fn adopt_tab_at(&mut self, tab: TabState, index: usize, cx: &mut Context<Self>) {
+        let mut terminals = Vec::new();
+        tab.root.collect_terminals(&mut terminals);
+        for terminal in terminals {
+            let pane_id = terminal.read(cx).pane_id;
+            self.next_pane_id = self.next_pane_id.max(pane_id + 1);
+            self.menu_contexts
+                .insert(pane_id, terminal.read(cx).menu_context_handle());
+            self.bind_terminal_handlers(&terminal, cx);
+        }
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
+        self.active_tab = index;
+        self.sync_tab_state(cx);
+        self.focus_active_terminal_deferred(cx);
+        cx.notify();
     }
 
     /// 绑定终端的窗口侧回调（动作/退出）。动作统一推迟到本次更新结束之后
@@ -1534,12 +1602,71 @@ impl MainWindow {
         if index >= self.tabs.len() {
             return;
         }
-        let tab = self.tabs.remove(index);
+        let mut tab = Some(self.tabs.remove(index));
         if index < self.active_tab {
             self.active_tab -= 1;
         } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len().saturating_sub(1);
         }
+        // 跨窗口合并（原版 `insertFromMimeData`）：释放点落在另一个普通
+        // 终端窗口上时，把页面插入目标标签条，而不是新建窗口。雷神窗口
+        // 不接收普通标签（原版 QuakeWindow 不参与多窗口拖放）。
+        let screen = window.bounds().origin + drop_position;
+        let source_handle = window.window_handle();
+        let mut target_handle = None;
+        for handle in cx.windows() {
+            if handle == source_handle {
+                continue;
+            }
+            let Some(candidate) = handle.downcast::<MainWindow>() else {
+                continue;
+            };
+            let Ok((bounds, quake)) =
+                candidate.update(cx, |main, target_window, _| {
+                    (target_window.bounds(), main.quake_mode)
+                })
+            else {
+                continue;
+            };
+            if !quake && bounds.contains(&screen) {
+                target_handle = Some(candidate);
+                break;
+            }
+        }
+        if let Some(handle) = target_handle {
+            let moved = handle.update(cx, |target, target_window, cx| {
+                let Some(tab) = tab.take() else {
+                    return;
+                };
+                let local_x = (screen.x - target_window.bounds().origin.x).as_f32();
+                let mode = cx.dtk_theme().size_mode();
+                let insert = target.tab_state.read(cx).external_insert_index(
+                    local_x,
+                    cx,
+                    target_window,
+                    true,
+                    mode,
+                );
+                target.adopt_tab_at(tab, insert, cx);
+                target_window.activate_window();
+            });
+            if moved.is_ok() {
+                self.sync_tab_state(cx);
+                cx.notify();
+                self.close_window_if_empty_keep_size(cx);
+                return;
+            }
+            // 目标窗口在检查后关闭：退回新建窗口（极窄竞争窗口）。
+            let Some(tab) = tab else {
+                return;
+            };
+            self.tabs.insert(index.min(self.tabs.len()), tab);
+            self.sync_tab_state(cx);
+            return;
+        }
+        let Some(tab) = tab else {
+            return;
+        };
         // 原版 `calculateDragDropWindowPosition`：新窗口落在鼠标释放处。
         let origin = window.bounds().origin + drop_position;
         let settings = self.settings.clone();
@@ -4839,6 +4966,7 @@ impl MainWindow {
     fn render_pane_node(
         &self,
         node: &SplitNode<Entity<Terminal>>,
+        path: &[usize],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -4856,18 +4984,96 @@ impl MainWindow {
         }
         // `.flex()` 不能少：display 默认是 Block，子窗格会按块级流排成
         // 全宽、零高并叠在同一原点（分屏后整页空白的根因）。
-        let mut container = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).gap(px(1.));
-        if node.vertical {
+        let vertical = node.vertical;
+        let mut container = div().flex().flex_1().min_w(px(0.)).min_h(px(0.));
+        if vertical {
             container = container.flex_row();
         } else {
             container = container.flex_col();
         }
-        for child in &node.children {
-            container = container.child(self.render_pane_node(child, window, cx));
+        if node.children.len() == 2 {
+            // 原版 QSplitter：两个子窗格按 setSizes 比例分配，handle 宽 1px。
+            let ratio = node.ratio.clamp(0.05, 0.95);
+            let span = node_span_px(node, cx).max(1.0);
+            let tab = self.active_tab;
+            let drag_path = path.to_vec();
+            let pointer_path = path.to_vec();
+            let mut first = div()
+                .flex()
+                .flex_grow(ratio)
+                .flex_basis(px(0.))
+                .flex_shrink_1()
+                .min_w(px(0.))
+                .min_h(px(0.));
+            first = first.child(self.render_pane_node(&node.children[0], &{
+                let mut p = path.to_vec();
+                p.push(0);
+                p
+            }, window, cx));
+            let mut second = div()
+                .flex()
+                .flex_grow(1.0 - ratio)
+                .flex_basis(px(0.))
+                .flex_shrink_1()
+                .min_w(px(0.))
+                .min_h(px(0.));
+            second = second.child(self.render_pane_node(&node.children[1], &{
+                let mut p = path.to_vec();
+                p.push(1);
+                p
+            }, window, cx));
+            let highlight = cx.dtk_palette().highlight().to_hsla();
+            let mut divider = div()
+                .id(SharedString::from(format!(
+                    "split-handle-{tab}-{pointer_path:?}"
+                )))
+                .flex_shrink_0()
+                // 1px 的分屏线必须显式 occlude：gpui 只有 id 不生成 hitbox，
+                // 否则按下事件会穿透到左右终端的文本选区。
+                .occlude()
+                .bg(highlight)
+                .cursor(if vertical {
+                    CursorStyle::ResizeLeftRight
+                } else {
+                    CursorStyle::ResizeUpDown
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        // 1px 的 handle 与原版一致；命中后由窗口根节点继续
+                        // 接收 move/up（指针离开 handle 也不会丢拖动）。
+                        this.split_drag = Some(SplitDrag {
+                            tab,
+                            path: drag_path.clone(),
+                            vertical,
+                            start_pos: if vertical {
+                                event.position.x.as_f32()
+                            } else {
+                                event.position.y.as_f32()
+                            },
+                            start_ratio: ratio,
+                            span,
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                );
+            divider = if vertical {
+                divider.w(px(1.)).h_full()
+            } else {
+                divider.h(px(1.)).w_full()
+            };
+            container = container.child(first).child(divider).child(second);
+            return container.into_any_element();
         }
-        // 分屏线：1px，颜色取 DTK Highlight（原版 `setSplitStyle` 把
-        // QSplitterHandle 的 Window 角色设为 Highlight，bug#57044）。
+        // 正常树只有两个孩子；保留通用分支兜底。
+        for (index, child) in node.children.iter().enumerate() {
+            let mut p = path.to_vec();
+            p.push(index);
+            container = container.child(self.render_pane_node(child, &p, window, cx));
+        }
         container
+            .gap(px(1.))
             .bg(cx.dtk_palette().highlight().to_hsla())
             .into_any_element()
     }
@@ -7182,6 +7388,42 @@ fn self_alert(this: &mut MainWindow, message: &str, cx: &mut Context<MainWindow>
     cx.notify();
 }
 
+/// 分屏节点在窗口坐标里的像素跨度：沿分屏方向取所有叶窗格 bounds 的并集。
+/// 拖动 handle 时用它把鼠标位移换算成比例（嵌套分屏也按各自容器宽度）。
+fn node_span_px(node: &SplitNode<Entity<Terminal>>, cx: &App) -> f32 {
+    fn walk(
+        node: &SplitNode<Entity<Terminal>>,
+        vertical: bool,
+        cx: &App,
+        min: &mut f32,
+        max: &mut f32,
+    ) {
+        if node.is_pane() {
+            let bounds = node.terminal.read(cx).window_bounds();
+            let start = if vertical {
+                bounds.origin.x.as_f32()
+            } else {
+                bounds.origin.y.as_f32()
+            };
+            let size = if vertical {
+                bounds.size.width.as_f32()
+            } else {
+                bounds.size.height.as_f32()
+            };
+            *min = min.min(start);
+            *max = max.max(start + size);
+            return;
+        }
+        for child in &node.children {
+            walk(child, vertical, cx, min, max);
+        }
+    }
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    walk(node, node.vertical, cx, &mut min, &mut max);
+    (max - min).max(1.0)
+}
+
 /// 递归写入右键菜单上下文：`layer` 从 1（未分屏）开始，`parent_vertical`
 /// 只在第 2 层有意义（原版 `getTermLayer()` 只看页面级分割器方向）。
 /// 用共享句柄写入，不借用终端实体。
@@ -7494,7 +7736,7 @@ impl Render for MainWindow {
         };
 
         let panes = if let Some(tab) = self.tabs.get(self.active_tab) {
-            self.render_pane_node(&tab.root, window, cx)
+            self.render_pane_node(&tab.root, &[], window, cx)
         } else {
             div().flex_1().into_any_element()
         };
@@ -7532,6 +7774,25 @@ impl Render for MainWindow {
                         }
                     });
                 }
+                if let Some(drag) = this.split_drag.clone() {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let pos = if drag.vertical {
+                            event.position.x.as_f32()
+                        } else {
+                            event.position.y.as_f32()
+                        };
+                        let ratio = split_ratio_from_drag(
+                            drag.start_ratio,
+                            pos - drag.start_pos,
+                            drag.span,
+                        );
+                        if let Some(tab) = this.tabs.get_mut(drag.tab) {
+                            if tab.root.set_ratio_at(&drag.path, ratio) {
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
                 if this.drag_pending && event.pressed_button == Some(MouseButton::Left) {
                     this.drag_pending = false;
                     window.start_window_move();
@@ -7539,6 +7800,7 @@ impl Render for MainWindow {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, _cx| {
                 this.drag_pending = false;
+                this.split_drag = None;
             }))
             .child(titlebar);
         // 终端右键菜单展开时本层不能裁切：菜单比终端区高时允许盖到标题栏。
@@ -7875,6 +8137,42 @@ mod tests {
         assert_eq!(root.pane_count(), 3);
         assert_eq!(root.pane_layout(3), Some((3, Some(false))));
         assert_eq!(root.pane_layout(1), Some((2, Some(true))));
+    }
+
+    #[test]
+    fn split_ratio_updates_by_path_and_clamps() {
+        let mut root = SplitNode::pane(1, 1usize);
+        root.split_active(true, SplitNode::pane(2, 2usize));
+        root.split_active(false, SplitNode::pane(3, 3usize));
+        assert_eq!(root.ratio, 0.5);
+        assert_eq!(root.children[1].ratio, 0.5);
+        // 根节点与活动孩子各自独立。
+        assert!(root.set_ratio_at(&[], 0.7));
+        assert_eq!(root.ratio, 0.7);
+        assert_eq!(root.children[1].ratio, 0.5);
+        assert!(root.set_ratio_at(&[1], 0.3));
+        assert_eq!(root.children[1].ratio, 0.3);
+        // 越界夹取；叶节点/坏路径不生效。
+        assert!(root.set_ratio_at(&[], 0.0));
+        assert_eq!(root.ratio, 0.05);
+        assert!(root.set_ratio_at(&[], 1.0));
+        assert_eq!(root.ratio, 0.95);
+        assert!(!root.set_ratio_at(&[0], 0.2));
+        assert!(!root.set_ratio_at(&[9], 0.2));
+    }
+
+    #[test]
+    fn split_drag_maps_pixels_and_keeps_min_pane() {
+        assert_eq!(split_ratio_from_drag(0.5, 100.0, 1000.0), 0.6);
+        assert_eq!(split_ratio_from_drag(0.5, -100.0, 1000.0), 0.4);
+        // 两侧至少 40px；1000px 跨度下夹到 [0.04, 0.96]。
+        assert_eq!(split_ratio_from_drag(0.5, 2000.0, 1000.0), 0.96);
+        assert_eq!(split_ratio_from_drag(0.5, -2000.0, 1000.0), 0.04);
+        // 100px 容器两侧各至少 40px → 比例上限 0.6；再窄（<89px）时
+        // 40px 约束会让区间倒挂，退化为 45%/55%。
+        assert_eq!(split_ratio_from_drag(0.5, 2000.0, 100.0), 0.6);
+        assert_eq!(split_ratio_from_drag(0.5, 2000.0, 40.0), 0.55);
+        assert_eq!(split_ratio_from_drag(0.5, 2000.0, 0.0), 0.5);
     }
 
     #[test]

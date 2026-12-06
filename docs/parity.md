@@ -29,12 +29,13 @@
 | --- | --- | --- | --- | --- | --- |
 | 2.1 | 标签页新建/切换/关闭 | `src/views/tabbar.cpp` | `src/app.rs` `TabState` | ✅ | T16：新建/切换/关闭/中键关闭；关闭时按原版 `Utils::showExitConfirmDialog` 对运行中进程弹确认（文案同原版）。 |
 | 2.2 | 标签拖拽排序 | `tabbar.cpp` | `src/app.rs` `reorder_tab` + dtk-gpui `TabBar` `DragEnd::Reorder` | ✅ | T16 Xvfb 实测（拖动 BBB 到 AAA 前，`tabMoved` 同规则）；拖动期间 `window.prevent_default()` 防标题栏拖窗。 |
-| 2.3 | 标签拖出成新窗口 | `tabbar.cpp`、`windowsmanager.cpp` | `src/app.rs` `detach_tab` + dtk-gpui `DragEnd::Detach` | ✅ | T16：拖出边界 10px 判定，窗口原点=释放点（`window_options_at`），原窗口无标签时关闭且不持久化被拖走窗口几何；会话随终端实体迁移。已知差异：**不支持从别的窗口拖入合并**（原版 `insertFromMimeData`，组件 P2）。 |
+| 2.3 | 标签拖出成新窗口 / 跨窗口合并 | `tabbar.cpp`、`windowsmanager.cpp` | `src/app.rs` `detach_tab`、`adopt_tab_at` + dtk-gpui `DragEnd::Detach` | ✅ | T16/T35：拖出边界 10px 判定，窗口原点=释放点（`window_options_at`），原窗口无标签时关闭且不持久化被拖走窗口几何；会话随终端实体迁移。T35 补跨窗口合并（原版 `insertFromMimeData`）：释放点落在另一个普通终端窗口上时，把整个页面（含分屏树）插入目标标签条，插入下标按 `tabInsertIndexFromMouse`（含目标滚动偏移）；目标窗口激活并聚焦新标签，源窗口无标签时关闭（不写几何），雷神窗口不接收拖入。Xvfb 实测两窗口拖入、插入下标、拖出最后一个标签源窗口关闭。 |
 | 2.4 | 标签右键菜单 | `tabbar.cpp` | `src/app.rs` `render_popup_menu` | ✅ | T16：关闭标签页/关闭其他标签页/重命名标题，文案与禁用条件同原版（单标签时“关闭其他”禁用）。 |
 | 2.5 | 标签内联重命名（`tabrenamewidget.cpp`） | `src/views/tabrenamewidget.cpp` | `src/app.rs` `render_rename_dialog` + `src/titles.rs` | ✅ | T16：普通/远程标题格式两行 + 插入占位符菜单（7/5 项，文案同原版 zh_CN），确定后写每终端自定义格式并即时刷新；`%w` 改为 shell 标题语义（修 T10 遗留）。 |
-| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | ✅ | T17：修复分屏后整页白屏（分屏容器 `div().flex_1()` 漏 `.flex()`，display Block 导致子窗格全宽零高）；横/纵向语义与菜单一致（横向=上下、纵向=左右）；第 2 层只允许分与父分割器垂直的方向、第 3 层起禁止，终端总数按 `MAXWIDGETCOUNT` 置灰/忽略；新分屏继承当前 cwd、成为当前工作区并获得焦点；`termwidgetpage.cpp` `focusNavigation/GetComparePoint` 的四方向几何探测（边缘外 1px、首命中、含边界、不环绕）；Tab 切换后焦点交还当前工作区；标签标题跟随活动窗格；分屏线 1px 取 DTK Highlight。Xvfb 实测（左右/上下、2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随）。已知差异：分屏线不能拖动调比例（QSplitter handle 拖拽未实现，M8 收口） |
+| 2.6 | 分屏（左右/上下）、四方向焦点切换 | `src/views/termwidgetpage.cpp`、`focusframe.cpp` | `src/app.rs` `SplitNode` | ✅ | T17：修复分屏后整页白屏（分屏容器 `div().flex_1()` 漏 `.flex()`，display Block 导致子窗格全宽零高）；横/纵向语义与菜单一致（横向=上下、纵向=左右）；第 2 层只允许分与父分割器垂直的方向、第 3 层起禁止，终端总数按 `MAXWIDGETCOUNT` 置灰/忽略；新分屏继承当前 cwd、成为当前工作区并获得焦点；`termwidgetpage.cpp` `focusNavigation/GetComparePoint` 的四方向几何探测（边缘外 1px、首命中、含边界、不环绕）；Tab 切换后焦点交还当前工作区；标签标题跟随活动窗格；分屏线 1px 取 DTK Highlight。Xvfb 实测（左右/上下、2×2、四方向与边界 no-op、新窗格键入、cwd 继承、标题跟随）。T34 补分屏线拖动：内部节点保存 `ratio`（默认 0.5），1px handle 按下后由窗口根节点继续接收 move/up，按容器像素跨度换算并夹取两侧最小 40px；嵌套分屏按各自容器宽度换算，左右/上下均已 Xvfb 实测。 |
 | 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | ✅ | T17：`TermWidgetPage::closeSplit` 语义——页内多分屏只关当前（有前台进程先按原版文案确认，count=1）；最后一个终端等价关标签页（走标签页运行进程确认）；“关闭其他工作区”按其他分屏运行进程数只提示一次，确认后全部关闭并回到当前分屏；关闭后焦点交给兄弟子树第一个终端（`replaceWidget` + `findChild` 规则），自动退出（shell `exit`）同样收缩分屏并转移焦点。Xvfb 实测取消/确认、最后窗格关标签并退出、`sleep` 进程被杀、菜单入口。 |
 | 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | `src/window.rs`、`src/main.rs`、`src/app.rs` | ✅ | T18：`-m splitscreen` 以半屏尺寸（有合成器 `w/2 × h-1`，无合成器 `w/2-2 × h-3`，受最小尺寸 610×300 钳制）启动、窗口方角；设置项 `use_on_starting=split_screen` 等效；半屏启动关闭不写 `wininfo-config.conf`；窗口位置由窗管放置（原版只 `resize` 不 `move`）。Xvfb 实测 kwin 960×1079、openbox 958×1051（窗管按框架高度钳制）、方角与普通窗圆角对比 |
+| 2.9 | 标签溢出滚动按钮（QTabBar `usesScrollButtons`） | `dtabbar.cpp` | dtk-gpui `TabBar` | ✅ | T36：标签内容宽超过标签条时两端出现 16px 滚动按钮（占据视口内缩），左右箭头按一页滚动，选中标签始终自动滚入视口；点击/右键/中键/拖动命中和外部拖入下标都按 `scroll_offset - inset` 换算；无溢出时偏移自动归零。Xvfb 实测 8 标签（右侧裁剪→左箭头出现）、左右滚动、滚动后点击标签选中、滚到最右露出末尾“+”按钮。 |
 
 ## 三、终端核心（TermWidget）
 
@@ -164,6 +165,16 @@
   - `zh-about7.png`：关于深度终端 / 版本 / 主页 / 描述。
 - CLI：`LANG=en_US deepin-terminal --help` 输出 `Usage: … [options]` / `Options:`，
   `--bogus` 输出 `Unknown option 'bogus'.`；中文 locale 保持原 Qt zh_CN 文案。
+
+## M9 已知差异收口记录（2026-12-06）
+
+T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
+
+| 任务 | 内容 | 证据 |
+| --- | --- | --- |
+| T34 | 分屏线拖动调比例 | `SplitNode.ratio` + 1px handle（`occlude` 防穿透），窗口根节点 move/up 驱动；`split_ratio_from_drag` 夹取最小 40px；左右/上下、嵌套分屏 Xvfb 实测；单测 `split_ratio_updates_by_path_and_clamps`/`split_drag_maps_pixels_and_keeps_min_pane` |
+| T35 | 跨窗口拖标签合并 | `detach_tab` 释放点命中其他普通窗口时改走 `adopt_tab_at`；目标标签条按鼠标位置插入并激活，源窗口空则关闭；Xvfb 实测两窗口、插入下标、最后标签拖出关源窗 |
+| T36 | 标签溢出滚动箭头 | dtk-gpui `TabBar` 新增 `scroll_offset/scroll_inset`、16px 左右箭头与点击滚动；命中/拖动/外部插入全部按滚动偏移换算；单测 `overflow_scroll_reserves_button_inset`、dtk-gpui 357 项通过；Xvfb 实测 8 标签滚动与“+”按钮露出 |
 
 ## 维护方式
 

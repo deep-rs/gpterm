@@ -27,21 +27,21 @@
 - [x] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
 - [x] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
 - [x] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
+- [x] M9 已知差异收口（P2） —— 验收：分屏线可拖动调比例；标签可拖入其他窗口合并；标签溢出时出现左右滚动箭头；单测与 scripts/check.sh 通过，parity 已知差异相应更新。
 ## 当前焦点
-- 当前里程碑：M8（done）
-- 下一步精确动作：无，项目完成。M8/T33 已收尾：清理临时目录与 debian 生成树、README/PLAN/parity 更新、最终 `scripts/check.sh` 通过、HANDOFF-025 已登记。交付物：`../deepin-terminal_6.6.0_amd64.deb`；功能证据见 `docs/parity.md`。
+- 当前里程碑：M9（已知差异收口，done）
+- 下一步精确动作：无，项目完成。T34 分屏线拖动、T35 跨窗口拖标签合并、T36 标签溢出滚动箭头均已实现并验收；最终 `scripts/check.sh`、dtk-gpui 单测通过。交付物：`../deepin-terminal_6.6.0_amd64.deb`；证据见 `docs/parity.md`「M9 已知差异收口记录」。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
-- M4 遗留差异（不阻塞 M7）：分屏线不可拖动调比例（M8）；标签高度 40/32（原版 36/24）；跨窗口拖入合并不支持；标签溢出无滚动箭头；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
+- M4 遗留差异（T34–T36 已收口分屏拖动/跨窗口合并/标签溢出滚动；其余不阻塞）：标签高度 40/32（原版 36/24）；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
 
 ## 阶段拆解（当前里程碑内，可选）
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T30 构建 6.6.0 deb 并完成安装冒烟
-- [x] T31 全量 parity 回归与关键界面截图对照
-- [x] T32 中英 i18n 接入，去除硬编码文案
-- [x] T33 收尾：清理警告、更新文档与最终交接
+- [x] T34 分屏线拖动调整比例（QSplitter handle 语义）
+- [x] T35 跨窗口拖标签合并（insertFromMimeData 语义）
+- [x] T36 标签溢出左右滚动箭头（QTabBar usesScrollButtons）
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
@@ -71,6 +71,8 @@
 - 2026-12-05 M8/T32 完成：`src/i18n.rs` 生成 270 条 zh→en（源 6.5.22 zh_CN.ts + 手工 UI 文案），`tr`/`tr_args` 二分查找、缺失回退中文；locale 探测 LANGUAGE→LC_ALL→LC_MESSAGES→LANG，测试固定中文。菜单/设置/对话框/快捷键/CLI/关于/帮助全部接线；dtk-gpui `locales/zh-CN.yml` 关于 tips 改为 版本/主页/描述/致谢/协议，应用启动 `set_locale(en|zh-CN)` 与终端 UI 同语言。Xvfb :200 实测英文菜单/右键/设置/帮助/关于/关闭确认，中文关于 tips 正确；144 单测 + check.sh 通过。
 
 - 2026-12-05 M8/T33 完成（项目收尾）：删除 ~/tmp/dt-* 历史测试目录与 debian 生成树，保留 6.6.0 deb；README 更新到完成态（功能/兼容/i18n/CLI/目录）；PLAN 全部勾选、parity 无未完成行；最终 build/test（144 项）/check.sh 全过，clippy 组件本机未安装。全部任务 T1–T33 done，M1–M8 done，HANDOFF-025 为最终交接。
+
+- 2026-12-06 M9/T34–T36 完成：T34 分屏线拖动（ratio 存储、1px handle occlude、窗口根 move/up、40px 最小侧宽、嵌套分屏）并补 2 项单测；T35 跨窗口拖标签合并（命中目标窗口→`adopt_tab_at`、按目标标签条插入、源空窗关闭）Xvfb 实测；T36 标签溢出滚动箭头（dtk-gpui `scroll_offset/inset`、16px 左右箭头、命中/外部插入换算、选中标签自动可见）并补 1 项 dtk 单测。parity 2.3/2.6 更新、新增 2.9 与 M9 记录；app 146 单测、dtk-gpui 357 单测、check.sh 全过。
 
 ## 接力索引
 - 会话账本：`.relay/state.json`
