@@ -1,0 +1,22 @@
+{
+  "name": "gpui-term",
+  "group": "",
+  "submodules": [
+    {
+      "name": "main",
+      "filter": "org.gpui.term",
+      "exec": "/usr/bin/gpui-term",
+      "logType": "journal",
+      "logPath": "~/.cache/gpui-term/gpui-term.log"
+    },
+    {
+      "name": "common",
+      "filter": "org.gpui.term.common",
+      "exec": "/usr/bin/gpui-term",
+      "logType": "journal",
+      "logPath": "~/.cache/gpui-term/gpui-term.log"
+    }
+  ],
+  "visible": 1,
+  "version": "V1.0"
+}

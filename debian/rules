@@ -15,18 +15,23 @@ override_dh_auto_build:
 override_dh_auto_test:
 
 override_dh_auto_install:
-	install -D -m 0755 target/release/deepin-terminal \
-		debian/deepin-terminal/usr/bin/deepin-terminal
-	install -D -m 0644 debian/deepin-terminal.desktop \
-		debian/deepin-terminal/usr/share/applications/deepin-terminal.desktop
-	# 原版只安装 scalable 应用图标；配色/内置图标已通过 include_str!/include_bytes!
-	# 编译进二进制，不再安装无运行时消费者的副本。
-	install -D -m 0644 assets/icons/logo/deepin-terminal.svg \
-		debian/deepin-terminal/usr/share/icons/hicolor/scalable/apps/deepin-terminal.svg
-	# 6.5.22 的 CMake 安装项：DConfig 元数据、日志收集器与调试配置。
-	install -D -m 0644 assets/config/dconfig/org.deepin.terminal.json \
-		debian/deepin-terminal/usr/share/dsg/config/org.deepin.terminal/org.deepin.terminal.json
-	install -D -m 0644 assets/config/debugconfig/org.deepin.terminal.json \
-		debian/deepin-terminal/usr/share/deepin-debug-config/deepin-debug-config.d/org.deepin.terminal.json
-	install -D -m 0644 assets/config/logconfig/org.deepin.terminal.json \
-		debian/deepin-terminal/usr/share/deepin-log-viewer/deepin-log.conf.d/org.deepin.terminal.json
+	install -D -m 0755 target/release/gpui-term \
+		debian/gpui-term/usr/bin/gpui-term
+	# 短命令别名：gterm -> gpui-term
+	ln -sf gpui-term debian/gpui-term/usr/bin/gterm
+	install -D -m 0644 debian/gpui-term.desktop \
+		debian/gpui-term/usr/share/applications/gpui-term.desktop
+	# 配色/内置图标已通过 include_str!/include_bytes! 编译进二进制，
+	# 只安装桌面环境需要的 scalable 应用图标。
+	install -D -m 0644 assets/icons/logo/gpui-term.svg \
+		debian/gpui-term/usr/share/icons/hicolor/scalable/apps/gpui-term.svg
+	# DConfig 元数据必须放在标准的 /usr/share/dsg/configs/<appid>/ 下，
+	# dde-dconfig 才能发现 appid（原版 CMake 的 /usr/share/dsg/config 是
+	# 旧路径，本机 dde-dconfig list 找不到 org.deepin.terminal 即因此）。
+	install -D -m 0644 assets/config/dconfig/org.gpui.term.json \
+		debian/gpui-term/usr/share/dsg/configs/org.gpui.term/org.gpui.term.json
+	# 不再安装 deepin-debug-config 元数据：它要求系统存在
+	# deepin-terminal_debug.sh，而该脚本用原版 appid org.deepin.terminal
+	# 调 dde-dconfig，安装时触发器必然失败。gpui-term 没有对应的系统脚本。
+	install -D -m 0644 assets/config/logconfig/gpui-term.json \
+		debian/gpui-term/usr/share/deepin-log-viewer/deepin-log.conf.d/gpui-term.json

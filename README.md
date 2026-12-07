@@ -1,14 +1,18 @@
-# deepin-terminal（Rust / dtk-gpui 复刻）
+# gpui-term（Rust / dtk-gpui 终端）
 
 用 Rust 在 [GPUI Kit](https://crates.io/crates/gpui-kit) + `dtk-gpui` 上 1:1 复刻
-Deepin Terminal 的功能与交互，最终替代 Qt/DTK 版 `deepin-terminal`，并作为
+Deepin Terminal 的功能与交互，作为独立应用 `gpui-term`（短命令 `gterm`）发布，
+不占用原版 `deepin-terminal` 的包名、桌面文件、图标或 D-Bus 名，并作为
 `dtk-gpui` 的真实应用验证。
+
+DConfig 应用 id：`org.gpui.term`。用户配置仍沿用原版
+`~/.config/deepin/deepin-terminal/`，与原版双向兼容。
 
 ## 基线与版本
 
 - 功能基线：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
   不追平系统已装的 6.5.40，不新增 6.5.22 之外的功能。
-- 应用版本：从 **6.6.0** 起。版本号在三处维护，改动时必须同步：
+- 应用版本：改名后的独立包从 **0.1.0** 起（旧同名包曾到 6.6.0）。版本号在三处维护，改动时必须同步：
   - `Cargo.toml` 的 `[package] version`
   - `debian/changelog` 首行
   - `src/app.rs` 中“关于”对话框的版本字符串
@@ -22,7 +26,7 @@ M1–M7 已完成，M8 打包/回归/收尾中（2026-12）：
 - 原版用户配置（`config.conf`、`server-config.conf`、`command-config.conf`、
   `customTheme.colorscheme`、`wininfo-config.conf`）双向兼容，有 fixtures 往返测试；
 - 中英文 UI/CLI（`LANG`/`LANGUAGE` 中文或英文，默认中文）；
-- 6.6.0 deb 已构建并冒烟（`../deepin-terminal_6.6.0_amd64.deb`）。
+- 0.1.0 deb 已构建并冒烟（`../gpui-term_0.1.0_amd64.deb`）。
 
 功能对照、证据与已知差异见 [docs/parity.md](docs/parity.md)。
 
@@ -44,12 +48,26 @@ cargo run --offline --locked
 # 测试
 cargo test --offline --locked
 
-# 生成 deb（6.6.0）
+# 生成 deb（0.1.0）
 dpkg-buildpackage -b -uc -us
 ```
 
-> `target/`、`debian/deepin-terminal/`、`debian/.debhelper/` 等构建产物已在
+> `target/`、`debian/gpui-term/`、`debian/.debhelper/` 等构建产物已在
 > `.gitignore` 中排除，不要入库。
+
+## 安装
+
+旧的 `deepin-terminal` 包（含本项目的早期同名片）会占用同名文件，先移除再装新包：
+
+```bash
+sudo apt remove deepin-terminal      # 如需保留原版终端，之后再 apt install deepin-terminal
+# 本地产物在用户家目录，apt 的 _apt 用户无权访问，会报权限错误：必须用 dpkg
+sudo dpkg -i ./gpui-term_0.1.0_amd64.deb
+sudo apt -f install                  # 仅在提示缺少依赖时执行
+```
+
+安装后可用 `gpui-term` 或短别名 `gterm` 启动；桌面文件为
+`gpui-term.desktop`（启动器显示名 `gpterm`），应用 id 为 `org.gpui.term`。
 
 ## 命令行
 

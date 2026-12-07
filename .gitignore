@@ -3,7 +3,7 @@
 **/*.rs.bk
 
 # Debian 打包中间产物 / 安装树
-/debian/deepin-terminal/
+/debian/gpui-term/
 /debian/.debhelper/
 /debian/debhelper-build-stamp
 /debian/files

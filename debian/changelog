@@ -1,5 +1,13 @@
-deepin-terminal (6.6.0) unstable; urgency=medium
+gpui-term (0.1.0) unstable; urgency=medium
 
-  * Rust/dtk-gpui reimplementation of Deepin Terminal, first release 6.6.0.
+  * Rename package/binary from deepin-terminal to gpui-term (short alias
+    gterm) and use app id org.gpui.term, so it no longer conflicts with the
+    original Deepin Terminal package, desktop file, icon or D-Bus name.
+  * Install DConfig metadata under /usr/share/dsg/configs/<appid>, which is
+    where dde-dconfig actually looks for it.
+  * Drop the deepin-debug-config integration whose dpkg trigger failed on
+    install (it executes deepin-terminal_debug.sh for the original app id).
+  * Keep reading/writing the original ~/.config/deepin/deepin-terminal user
+    data for compatibility.
 
- -- Deepin Terminal Rust Port <maintainer@example.com>  Wed, 03 Dec 2026 15:00:00 +0800
+ -- GPUI Terminal contributors <maintainer@example.com>  Mon, 07 Dec 2026 15:00:00 +0800

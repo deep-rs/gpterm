@@ -20,14 +20,16 @@ use async_channel::{Receiver, Sender, unbounded};
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    Font, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, SharedString, ShapedLine, Styled, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, deferred, div, fill, font, hsla, px, size,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, Font, InteractiveElement, IntoElement,
+    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, ShapedLine, Styled, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
+    Window, canvas, deferred, div, fill, font, hsla, px, size,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use regex::Regex;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -929,6 +931,12 @@ pub struct Terminal {
     pub workdir: Option<String>,
     focus_handle: FocusHandle,
     bounds: Bounds<Pixels>,
+    /// 最近一次渲染的窗口句柄：终端收到 BEL 时用它播放系统铃
+    /// （原版 `QApplication::beep()` 是窗口级行为）。
+    window_handle: Option<AnyWindowHandle>,
+    /// 原版 `TerminalDisplay::_allowBell`：连续铃事件 500ms 内只响一次，
+    /// 避免 readline 连续响铃变成噪音。
+    bell_muted_until: Option<Instant>,
     cell_width: f32,
     line_height: f32,
     /// 当前显示的 pointSize 字号。原版 Ctrl+滚轮/缩放快捷键只改终端自己的
@@ -1139,6 +1147,8 @@ impl Terminal {
                 origin: Point::new(px(0.), px(0.)),
                 size: gpui_kit::size(px(800.), px(600.)),
             },
+            window_handle: None,
+            bell_muted_until: None,
             cell_width,
             line_height,
             font_point_size,
@@ -1366,9 +1376,7 @@ impl Terminal {
                     self.write(value.as_bytes());
                 }
                 Notice::PtyWrite(text) => self.write_text(&text),
-                Notice::Bell => {
-                    self.title = format!("🔔 {}", self.display_title());
-                }
+                Notice::Bell => self.ring_bell(cx),
                 Notice::Wakeup | Notice::CursorBlinkingChange | Notice::MouseCursorDirty => {
                     scroll_to_bottom = true;
                 }
@@ -1761,6 +1769,20 @@ impl Terminal {
         self.write(&bytes);
     }
 
+    /// 原版 `TerminalDisplay::bell`（默认 `SystemBeepBell`）：播放系统铃，
+    /// 500ms 内连续铃事件只响一次。旧实现把 `🔔` 拼进标签标题，readline
+    /// 在空行按退格连续响铃时标题会变成一串铃铛。
+    fn ring_bell(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.bell_muted_until.is_some_and(|until| now < until) {
+            return;
+        }
+        self.bell_muted_until = Some(now + Duration::from_millis(500));
+        if let Some(handle) = self.window_handle {
+            let _ = cx.update_window(handle, |_, window, _| window.play_system_bell());
+        }
+    }
+
     /// 从 pty 的 termios 读取 VERASE（原版 `getErase()`）。
     fn tty_erase_byte(&self) -> Option<u8> {
         let fd = self.master.as_raw_fd()?;
@@ -1811,6 +1833,10 @@ impl Terminal {
             .filter(|title| !title.is_empty())
             .or_else(|| (!self.title.is_empty()).then(|| self.title.clone()))
             .unwrap_or_default();
+        // %w 默认格式展示 shell 标题：`user@host: ~/work/repo` 在标签上
+        // 只显示最后一段目录名（完整标题仍留在 self.title，退出提示等
+        // 场景不受影响）。
+        let shell_title = titles::short_shell_title(&shell_title);
         TitleArgs {
             program,
             dir_short: titles::short_dir(&dir, &home),
@@ -2797,6 +2823,115 @@ impl Focusable for Terminal {
     }
 }
 
+/// 输入法提交桥接。
+///
+/// 原版 QTermWidget 通过 `inputMethodEvent` 接收输入法提交文本并写进 PTY；
+/// GPUI 对应的是 `EntityInputHandler`（由 `window.handle_input` 在绘制帧
+/// 注册）。终端没有编辑器式文本缓冲区，因此这里只实现提交与光标定位：
+/// - 预编辑（拼音）只由输入法候选窗展示，不写 PTY；
+/// - 回车选定候选词后 `replace_text_in_range` 拿到提交文本，按终端编码写入。
+impl EntityInputHandler for Terminal {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // 终端没有文档偏移；返回 0..0，候选窗位置由 bounds_for_range 给出。
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        self.write_text(text);
+        self.reset_blink();
+        if self.settings.scroll_on_key {
+            self.term.scroll_display(Scroll::Bottom);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        _new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // 预编辑文本只在输入法候选窗里显示；提交前的拼音不能发给 shell。
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let content = self.term.renderable_content();
+        let viewport = alacritty_terminal::term::point_to_viewport(
+            self.term.grid().display_offset(),
+            content.cursor.point,
+        )?;
+        Some(Bounds {
+            origin: Point::new(
+                element_bounds.origin.x
+                    + px(viewport.column.0 as f32 * self.cell_width),
+                element_bounds.origin.y + px(viewport.line as f32 * self.line_height),
+            ),
+            size: size(
+                px(self.cell_width.max(1.0)),
+                px(self.line_height.max(1.0)),
+            ),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        !self.exited
+    }
+}
+
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = Self::terminal_font(&self.settings.font);
@@ -2805,6 +2940,9 @@ impl Render for Terminal {
         let metrics = fonts::measure_cell(window.text_system(), &face, self.font_point_size);
         self.cell_width = metrics.cell_width;
         self.line_height = metrics.line_height;
+        // 记下窗口句柄：process() 里收到 BEL 时没有 Window 参数，靠它回调
+        // `play_system_bell`。
+        self.window_handle = Some(window.window_handle());
         let font_px = px(metrics.font_px);
         let line_height_px = px(metrics.line_height);
         let rows = self.build_rows(face, font_px, window);
@@ -2857,6 +2995,11 @@ impl Render for Terminal {
         };
         let cursor_color = self.scheme.cursor.hsla();
         let weak = cx.weak_entity();
+        // IME：GPUI 把 XIM/输入法的提交文本交给当前帧注册的 InputHandler。
+        // 终端没有文本编辑器式的“文档”，但仍要把提交文本写入 PTY——不注册
+        // 时中文输入法回车确认的文字会被直接丢弃（只表现为输入法候选窗消失）。
+        let ime_entity = cx.entity();
+        let ime_focus = self.focus_handle.clone();
         let cell_width = self.cell_width;
         let row_height = self.line_height;
         let cols = self.cols;
@@ -2867,6 +3010,11 @@ impl Render for Terminal {
                 bounds
             },
             move |bounds, _, window, cx| {
+                window.handle_input(
+                    &ime_focus,
+                    ElementInputHandler::new(bounds, ime_entity.clone()),
+                    cx,
+                );
                 // 背景由外层 root div 的 `.bg(background)` 负责：canvas 里再铺
                 // 一层同色会让半透明背景叠加两次（不透明度越叠越深）。
                 // 原版 drawTextFragment 先画光标再画字符（块光标下字符仍以

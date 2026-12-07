@@ -1,13 +1,13 @@
 [package]
-name = "deepin-terminal"
-version = "6.6.0"
+name = "gpui-term"
+version = "0.1.0"
 edition = "2024"
 description = "Deepin Terminal re-implemented on GPUI Kit + dtk-gpui"
 license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
-name = "deepin-terminal"
+name = "gpui-term"
 path = "src/main.rs"
 
 [dependencies]

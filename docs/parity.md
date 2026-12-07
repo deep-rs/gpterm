@@ -1,6 +1,8 @@
 # 功能对照矩阵（vs Deepin Terminal 6.5.22）
 
 本文件逐项对照原版 Qt/DTK 实现与本仓 Rust/dtk-gpui 实现，是里程碑 M1–M8 的验收清单。
+应用对外身份已改为 `gpui-term`（短命令 `gterm`，DConfig id `org.gpui.term`），见文末
+「应用身份改名记录」；用户配置路径仍与原版兼容。
 
 - **功能基线**：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
   系统 `/usr/bin/deepin-terminal`（6.5.40）不作为基线。
@@ -36,6 +38,7 @@
 | 2.7 | 关闭工作区语义（多分屏时确认/仅关当前） | `termwidgetpage.cpp` | `src/app.rs` `close_active_pane/close_tab` | ✅ | T17：`TermWidgetPage::closeSplit` 语义——页内多分屏只关当前（有前台进程先按原版文案确认，count=1）；最后一个终端等价关标签页（走标签页运行进程确认）；“关闭其他工作区”按其他分屏运行进程数只提示一次，确认后全部关闭并回到当前分屏；关闭后焦点交给兄弟子树第一个终端（`replaceWidget` + `findChild` 规则），自动退出（shell `exit`）同样收缩分屏并转移焦点。Xvfb 实测取消/确认、最后窗格关标签并退出、`sleep` 进程被杀、菜单入口。 |
 | 2.8 | 最大/恢复分屏（`-m splitscreen`） | `termwidgetpage.cpp` | `src/window.rs`、`src/main.rs`、`src/app.rs` | ✅ | T18：`-m splitscreen` 以半屏尺寸（有合成器 `w/2 × h-1`，无合成器 `w/2-2 × h-3`，受最小尺寸 610×300 钳制）启动、窗口方角；设置项 `use_on_starting=split_screen` 等效；半屏启动关闭不写 `wininfo-config.conf`；窗口位置由窗管放置（原版只 `resize` 不 `move`）。Xvfb 实测 kwin 960×1079、openbox 958×1051（窗管按框架高度钳制）、方角与普通窗圆角对比 |
 | 2.9 | 标签溢出滚动按钮（QTabBar `usesScrollButtons`） | `dtabbar.cpp` | dtk-gpui `TabBar` | ✅ | T36：标签内容宽超过标签条时两端出现 16px 滚动按钮（占据视口内缩），左右箭头按一页滚动，选中标签始终自动滚入视口；点击/右键/中键/拖动命中和外部拖入下标都按 `scroll_offset - inset` 换算；无溢出时偏移自动归零。Xvfb 实测 8 标签（右侧裁剪→左箭头出现）、左右滚动、滚动后点击标签选中、滚到最右露出末尾“+”按钮。 |
+| 2.10 | 标签条位置与默认标题 | `mainwindow.cpp` `initTitleBar`（`setCustomWidget`） | `src/app.rs` 标题栏 + dtk-gpui `Titlebar::center_fill`、`src/titles.rs` `short_shell_title` | ✅ | 标签条铺满图标与窗口按钮之间并从左侧图标后开始排列（原版 `titlebar()->setCustomWidget(m_titleBar)`；旧实现放在 600px 居中槽，窗口变宽后标签条漂到中间）。默认 `%w` 的 shell 标题 `user@host: ~/work/repo` 在标签上只显示路径最后一段 `repo`（`/`、`~` 保留）；非路径标题（程序名/文件名）原样显示，完整 shell 标题仍用于退出提示。单测 `shell_title_shows_last_path_component`；Xvfb 实测登录 shell 设置 OSC 标题后标签显示 `deepin-terminal` 且靠左。 |
 
 ## 三、终端核心（TermWidget）
 
@@ -53,6 +56,7 @@
 | 3.10 | 字体选择器、字体/字号/行高 | `settings.cpp`、`utils.cpp`、`TerminalDisplay.cpp` | `src/fonts.rs`、`src/app.rs`、`src/terminal.rs` | ✅ | T15：设置对话框“字体”改为等宽字体下拉（`dtk_gpui::widgets::ComboBox`，列表=已知白名单 + REPCHAR advance 实测，含当前字体）；默认 `Noto Sans Mono`、字号 11（5..50），默认字体不可用时按原版换成系统 fixed 字体（仅未显式配置时）；`QFont::setPointSize` 按 96 DPI 折算像素，行高=ascent+descent、列宽=REPCHAR 平均 advance 四舍五入（对齐 `TerminalDisplay::fontChange`）；改字体保留缩放字号、改字号重置缩放，已开终端/分屏实时生效并写回 `basic.interface.font/font_size`；dtk-gpui ComboBox 弹层改 `deferred` 绘制，展开不被后续行遮挡。7 项单测 + Xvfb 实测（字体切换、字号 5/11/16/50、行高 20→17、Ctrl+滚轮不落盘、Ctrl+0 还原、重启持久化） |
 | 3.11 | 编码切换（encodepanel） | `src/encodeplugin/*` | `src/plugins.rs` `ENCODINGS`、`src/app.rs` `render_encoding_panel`/`apply_encoding`、`src/terminal.rs` `encoding_for_name`/`select_encoding`/`decode_output`/`encode_input` | ✅ | T28：右侧 260px 编码面板按 `EncodePanel` 复刻——列表内边距 10、条目 220×60（紧凑模式 50）圆角行、悬停 ObviousBackground、当前编码右侧 ✓、选中 2px 高亮；键盘 Up/Down/Home/End/Enter 切换，面板打开时焦点进列表，切换标签/分屏同步勾选；雷神窗高度不足 222 时先扩窗（`LISTMINHEIGHT`）。列表按原版顺序（UTF-8→GB18030→GB2312→GBK→BIG5→BIG5-HKSCS→EUC-JP→SHIFT_JIS→EUC-KR→阿拉伯/波罗的海/中欧/西里尔/希腊/希伯来/北欧/泰/土耳其/西欧各系），仅保留 encoding_rs 支持的项（原版用 `QTextCodec::availableCodecs()` 过滤，语义一致）。切换编码同时重置增量解码器并影响输入编码（原版 `setTextCodec` 双向生效）：GBK 输出 `\xc4\xe3\xba\xc3` 显示“你好”，GBK 粘贴写入 `c4 e3 ba c3`，UTF-8 粘贴写入 UTF-8 字节；远端会话的编码取自 `server-config.conf` 的 `Encode`，切换只改当前会话。单测 GBK/UTF-8 增量解码、GBK 编码、别名解析与支持集过滤；Xvfb 实测面板布局/勾选/切换、GBK 与 UTF-8 显示和粘贴字节 |
 | 3.12 | sz/rz 上传下载 | `termwidget.cpp` `remoteUploadFile`/`remoteDownloadFile`/`executeDownloadFile` | `src/app.rs` `open_upload_dialog`/`open_download_dialog`、`src/terminal.rs` `remote_upload`/`begin_download_prompt`/`schedule_download_finish` | ✅ | T28：仅远端会话显示“上传文件/下载文件”。上传：系统文件选择框（多选，标题“选择要上传的文件”）→ 取路径拼 `sz <文件...> `（每项后跟空格）→ 先写 Ctrl+@（`\x00`）切 zssh 本地侧，100ms 后写入命令 + 换行；下载：目录选择框（“选择下载文件的保存目录”）→ 向远端 shell 写 `read -e -a files -p "请输入下载文件的路径: "` 并置等待标志 → 用户回车被窗口层拦截，不发回车，改为写 `\nsz "${files[@]}"` + `\r\r\n`，1s 后写 `\x00`，再 100ms 写 `cd <目录>` + `\r\nrz -be`（原版 `executeDownloadFile` 时序）；Ctrl+C/Ctrl+D 取消等待且按键继续下发。命令字符串、sz 路径拼接、cd/rz 时序均有单测。Xvfb+隔离 DBus 用 mock xdg-desktop-portal 端到端实测：OpenFile 参数（accept_label/multiple/directory/modal）正确，多选两文件后终端执行 `sz <文件1> <文件2> `，目录选择后出现 read 提示、回车后执行 `sz "${files[@]}"` 并进入 ZMODEM（`**B…`）；真实 DDE/GTK 门户对话框在 Xvfb 下不渲染，见已知差异第 4 条 |
+| 3.13 | 输入法提交与响铃 | `qtermwidget.cpp` `inputMethodEvent`、`TerminalDisplay.cpp` `bell` | `src/terminal.rs` `EntityInputHandler`、`ring_bell` | ✅ | 输入法：绘制帧用 `window.handle_input` 注册 `ElementInputHandler`；`replace_text_in_range` 把 XIM/输入法提交文本按当前终端编码写进 PTY（旧实现未注册 handler，拼音候选回车确认的文本被丢弃），预编辑文本不写 PTY，候选窗按光标单元格定位（`bounds_for_range`）。Xvfb + fcitx5 XIM 实测：`Ctrl+Shift+U` → `4f60` → 回车提交出“你”，普通 ASCII 与回车正常。响铃：BEL 走窗口级 `play_system_bell`（原版默认 `SystemBeepBell`），500ms 内只响一次；不再把 `🔔` 拼进标签标题（旧实现连续退格响铃会把标题污染成一串铃铛）。 |
 
 ## 四、设置、主题、快捷键
 
@@ -175,6 +179,36 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | T34 | 分屏线拖动调比例 | `SplitNode.ratio` + 1px handle（`occlude` 防穿透），窗口根节点 move/up 驱动；`split_ratio_from_drag` 夹取最小 40px；左右/上下、嵌套分屏 Xvfb 实测；单测 `split_ratio_updates_by_path_and_clamps`/`split_drag_maps_pixels_and_keeps_min_pane` |
 | T35 | 跨窗口拖标签合并 | `detach_tab` 释放点命中其他普通窗口时改走 `adopt_tab_at`；目标标签条按鼠标位置插入并激活，源窗口空则关闭；Xvfb 实测两窗口、插入下标、最后标签拖出关源窗 |
 | T36 | 标签溢出滚动箭头 | dtk-gpui `TabBar` 新增 `scroll_offset/scroll_inset`、16px 左右箭头与点击滚动；命中/拖动/外部插入全部按滚动偏移换算；单测 `overflow_scroll_reserves_button_inset`、dtk-gpui 357 项通过；Xvfb 实测 8 标签滚动与“+”按钮露出 |
+
+## 应用身份改名记录（2026-12-07）
+
+从 `deepin-terminal` 改为独立应用，避免与原版包互相覆盖：
+
+| 项 | 旧 | 新 |
+| --- | --- | --- |
+| Cargo 包 / 二进制 | `deepin-terminal` | `gpui-term`（短别名 `gterm`） |
+| deb 包名 | `deepin-terminal` | `gpui-term` |
+| desktop / 图标 | `deepin-terminal.desktop` / `deepin-terminal.svg` | `gpui-term.desktop` / `gpui-term.svg` |
+| DConfig 应用 id | `org.deepin.terminal` | `org.gpui.term` |
+| 单实例 D-Bus 服务 | `com.deepin.terminal.reborn` | `org.gpui.term`（对象 `/window`、方法 `entry(as)` 不变） |
+| 用户配置目录 | `~/.config/deepin/deepin-terminal` | **保持不变**（与原版双向兼容） |
+| 应用版本 | `6.6.0`（旧同名包） | `0.1.0`（新包首个版本） |
+
+同时修正打包：DConfig 元数据装到 dde-dconfig 真正扫描的
+`/usr/share/dsg/configs/<appid>/`；移除 `deepin-debug-config` 元数据，因为其安装触发器会执行
+系统里的 `deepin-terminal_debug.sh`，用未注册的原版 appid 调 `dde-dconfig` 而失败
+（`not exist resouce:[org.deepin.terminal]`）。原版 6.5.22 的桌面文件翻译块不再逐字复制，
+只保留中英文条目。
+
+## 界面回归修复记录（2026-12-07）
+
+安装为独立应用后做的一轮交互回归（Xvfb + openbox 实测）：
+
+| 问题 | 根因 | 修复 | 证据 |
+| --- | --- | --- | --- |
+| 按住标题栏不能拖动窗口 | 应用层自己实现了 `start_window_move`，与 dtk-gpui `Titlebar` 内置拖动重复；第二次调用取消了窗管已开始的移动。另外标签条铺满中央区后，`TabBar` 对整行左键按下都 `prevent_default`，空白处也无法起拖 | 删除应用层的 `drag_pending` 拖动实现，交给 `Titlebar`；`TabBar` 只在真正命中标签时消费按下，空白区交给标题栏拖动（Qt 空白区 ignore 语义） | `xdotool` 拖动：图标区、标签条空白区窗口位置均发生变化；`widgets` 363 项单测通过 |
+| 汉堡菜单除“主题”外无响应 | 旧安装包（6.6.0，T31 之前构建）的菜单点击分发问题 | 当前源码已修复；本轮在 Xvfb 下点击“新建窗口”会开新窗口、点击“退出”进程退出 | 新旧二进制对照：`/usr/bin/deepin-terminal`（旧）点第一项无反应，`target/debug/gpui-term`（新）正常 |
+| 启动器名称 | 沿用“GPUI 终端” | 启动器与窗口/关于统一显示 `gpterm`（包名仍是 `gpui-term`，命令 `gpui-term`/`gterm`） | `debian/gpui-term.desktop` 的 `Name=gpterm` |
 
 ## 维护方式
 

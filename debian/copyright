@@ -1,9 +1,9 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: deepin-terminal
+Upstream-Name: gpui-term
 Source: https://github.com/linuxdeepin/deepin-terminal
 
 Files: *
-Copyright: 2026 Deepin Terminal Rust Port contributors
+Copyright: 2026 GPUI Terminal contributors
 License: GPL-3+
  This package is free software: you can redistribute it and/or modify it
  under the terms of the GNU General Public License as published by the

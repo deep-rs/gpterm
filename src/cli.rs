@@ -33,7 +33,7 @@ pub struct Cli {
     pub help: bool,
     pub help_all: bool,
     pub version: bool,
-    /// Qt 解析失败文案（已本地化）；main 负责打印 `deepin-terminal: …` 并退出 1。
+    /// Qt 解析失败文案（已本地化）；main 负责打印 `gpui-term: …` 并退出 1。
     pub error: Option<String>,
 }
 
@@ -207,7 +207,7 @@ fn assign_value(cli: &mut Cli, compact_execute: &mut Vec<String>, option: ValueO
     }
 }
 
-/// 解析 `deepin-terminal` 的启动参数（不含 argv[0]）。
+/// 解析 `gpui-term` 的启动参数（不含 argv[0]）。
 pub fn parse_from<I>(args: I) -> Cli
 where
     I: IntoIterator<Item = String>,
@@ -381,7 +381,7 @@ pub fn print_help(program: &str) {
 
 /// 原版 `QCommandLineParser::showVersion`：应用名 + 版本号。
 pub fn print_version() {
-    println!("deepin-terminal {}", env!("CARGO_PKG_VERSION"));
+    println!("gpui-term {}", env!("CARGO_PKG_VERSION"));
 }
 
 #[cfg(test)]

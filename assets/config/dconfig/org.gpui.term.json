@@ -3,7 +3,7 @@
   "version": "1.0",
   "contents": {
     "log_rules": {
-      "value": "*terminal*.debug=false;*terminal*.info=false;*terminal*.warning=true",
+      "value": "*gpui-term*.debug=false;*gpui-term*.info=false;*gpui-term*.warning=true",
       "serial": 0,
       "flags": [
         "global"

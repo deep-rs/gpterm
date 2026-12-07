@@ -97,6 +97,38 @@ fn last_component(dir: &str) -> String {
         .to_string()
 }
 
+/// `%w` 的标签显示值。
+///
+/// 常见 shell 会把窗口标题设为 `user@host: ~/work/project`（Debian 默认
+/// `\e]0;\u@\h: \w\a`）。标签只需要目录名，因此把这种“主机前缀 + 路径”
+/// 缩短为路径最后一段；不是路径形式的标题（程序名、文件名等）原样保留。
+/// 只取 `%w` 的显示值，`title` 本身仍保留完整 shell 标题供窗口标题/退出
+/// 提示等场景使用。
+pub fn short_shell_title(title: &str) -> String {
+    let trimmed = title.trim();
+    let path = trimmed
+        .split_once(": ")
+        .map(|(_, rest)| rest)
+        .filter(|rest| is_path_like(rest))
+        .unwrap_or(trimmed);
+    if !is_path_like(path) {
+        return trimmed.to_string();
+    }
+    if path == "/" || path == "~" {
+        return path.to_string();
+    }
+    let short = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
+    if short.is_empty() {
+        path.to_string()
+    } else {
+        short.to_string()
+    }
+}
+
+fn is_path_like(value: &str) -> bool {
+    value == "~" || value.starts_with("~/") || value.starts_with('/')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +143,27 @@ mod tests {
             host: "host".into(),
             shell_title: "ut@host: ~/work/project".into(),
         }
+    }
+
+    #[test]
+    fn shell_title_shows_last_path_component() {
+        // bash 默认 OSC 标题（user@host: 路径）只保留最后一段。
+        assert_eq!(
+            short_shell_title("ut@host: ~/work/project"),
+            "project"
+        );
+        assert_eq!(short_shell_title("ut@host: /usr/share"), "share");
+        assert_eq!(short_shell_title("ut@host: ~/work/"), "work");
+        // 根目录与家目录本身不折叠成空串。
+        assert_eq!(short_shell_title("ut@host: /"), "/");
+        assert_eq!(short_shell_title("ut@host: ~"), "~");
+        // 直接以路径作为标题（无 user@host 前缀）同样缩短。
+        assert_eq!(short_shell_title("/home/ut/work"), "work");
+        assert_eq!(short_shell_title("~/work"), "work");
+        // 非路径标题（程序/文件名等）保持原样。
+        assert_eq!(short_shell_title("vim README.md"), "vim README.md");
+        assert_eq!(short_shell_title("bash"), "bash");
+        assert_eq!(short_shell_title(""), "");
     }
 
     #[test]

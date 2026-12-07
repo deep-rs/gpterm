@@ -681,10 +681,6 @@ pub struct MainWindow {
     /// Windowed geometry kept while maximized, so it is what gets persisted
     /// when the user closes a maximized window.
     restore_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
-    /// Left button pressed on draggable titlebar chrome; the move starts on
-    /// the first motion so a plain click or a titlebar double-click is not
-    /// consumed by the WM.
-    drag_pending: bool,
     /// 正在拖动的分屏线（原版 QSplitter handle 拖拽）。
     split_drag: Option<SplitDrag>,
     menu_open: bool,
@@ -1111,7 +1107,6 @@ impl MainWindow {
             quake_mode,
             quake_was_active: false,
             restore_bounds: None,
-            drag_pending: false,
             split_drag: None,
             menu_open: false,
             dialog: None,
@@ -5780,7 +5775,7 @@ impl MainWindow {
                     .child(
                         div()
                             .text_color(scheme.foreground.hsla())
-                            .child("$  sudo  apt  install  deepin-terminal"),
+                            .child("$  sudo  apt  install  gpui-term"),
                     ),
             );
 
@@ -6236,16 +6231,16 @@ impl MainWindow {
             Some(DialogKind::About) => {
                 let product_icon = crate::icons::app_icon(128.0, window, cx);
                 AboutDialog::new("about-dialog")
-                    .title(crate::t!("关于深度终端"))
+                    .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
-                    .product_name(crate::t!("深度终端"))
-                    .version("6.6.0")
+                    .product_name(crate::t!("gpterm"))
+                    .version("0.1.0")
                     .description(crate::t!(
-                        "深度终端是深度科技为深度操作系统量身打造的终端模拟器，\
-                         支持分屏、远程管理、自定义主题等特性。"
+                        "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，\
+                         兼容深度终端 6.5.22 的配置、交互与外观。"
                     ))
-                    .website_name(crate::t!("深度科技"))
-                    .website_link("https://www.deepin.org/")
+                    .website_name(crate::t!("GPUI Kit"))
+                    .website_link("https://crates.io/crates/gpui-kit")
                     .license(crate::t!("本程序遵循 GPL-3.0-or-later 授权协议发布。"))
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -6268,7 +6263,7 @@ impl MainWindow {
                 let ok_label = if from_edit { crate::t!("确 认") } else { crate::t!("删 除") };
                 let weak = cx.weak_entity();
                 let mut dialog = Dialog::new("confirm-delete-item")
-                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)));
+                    .icon(DtkIcon::from_theme("gpui-term").size(px(28.)));
                 dialog = if from_edit {
                     // 原版编辑对话框的删除链接：`dlgDelete->setTitle(...)`，
                     // 无正文，按钮是 取消 / 确认。
@@ -6315,7 +6310,7 @@ impl MainWindow {
                 let (title, message) = close_confirm_text(kind, count);
                 let confirm_weak = cx.weak_entity();
                 let dialog = Dialog::new("confirm-close-dialog")
-                    .icon(DtkIcon::from_theme("deepin-terminal").size(px(28.)))
+                    .icon(DtkIcon::from_theme("gpui-term").size(px(28.)))
                     .title(title)
                     .message(message)
                     .button(DialogButton::new("confirm-close-cancel", crate::t!("取消")).on_click(
@@ -7555,7 +7550,7 @@ impl Render for MainWindow {
             .tabs
             .get(self.active_tab)
             .map(|t| t.title.clone())
-            .unwrap_or_else(|| crate::t!("深度终端").to_string());
+            .unwrap_or_else(|| crate::t!("gpterm").to_string());
         window.set_window_title(&active_title);
         let tab_weak = weak.clone();
         let tabbar = TabBar::new("main-tabbar", &self.tab_state)
@@ -7618,6 +7613,7 @@ impl Render for MainWindow {
                 .overflow_hidden()
                 .bg(p.window().to_hsla())
                 .child(tabbar)
+                .into_any_element()
         } else {
             let titlebar = Titlebar::new("main-titlebar")
             .height(tb_h)
@@ -7627,10 +7623,10 @@ impl Render for MainWindow {
                 cx,
             ))
             .title(active_title)
-            // 中央槽必须显式 w_full：TabBar 根节点是 w_full，父容器宽度
-            // auto 时解析为 0（曾导致整个标签条不可见）。
-            .center(
-                600.0,
+            // 中央槽铺满图标与窗口按钮之间的空间：原版
+            // `titlebar()->setCustomWidget(m_titleBar)`，标签从左侧图标后开始
+            // 排列并随窗口伸缩（固定宽度居中会让窗口变宽后标签条漂到中间）。
+            .center_fill(
                 div().w_full().h(px(tab_h)).overflow_hidden().child(tabbar),
             )
             .buttons(default_window_buttons(true))
@@ -7695,44 +7691,11 @@ impl Render for MainWindow {
                 }
             });
 
-        // Client-side decoration: the titlebar drives the window move itself
-        // (`start_window_move`). The tab strip and the window-button cluster
-        // are excluded because they own their own press/drag gestures (tab
-        // selection & reorder, close/min/max), and dragging there would make
-        // the compositor swallow those clicks.
-        let tb_h_f = tb_h as f32;
-        let tab_h_f = tab_h as f32;
-        let titlebar = div()
-            .w_full()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, _cx| {
-                    if event.click_count != 1 || window.default_prevented() {
-                        return;
-                    }
-                    let win_w = window.bounds().size.width.as_f32();
-                    let x = event.position.x.as_f32();
-                    let y = event.position.y.as_f32();
-                    // Window buttons: 4 buttons of `tb_h` on the right edge.
-                    let buttons_w = 4.0 * tb_h_f;
-                    if x >= win_w - buttons_w {
-                        return;
-                    }
-                    // Centered 600px tab strip slot, only within the tab row.
-                    let tab_left = (win_w - 600.0) / 2.0;
-                    let tab_right = tab_left + 600.0;
-                    let in_tab_row = y >= (tb_h_f - tab_h_f) / 2.0
-                        && y <= (tb_h_f + tab_h_f) / 2.0;
-                    if in_tab_row && x >= tab_left && x <= tab_right {
-                        return;
-                    }
-                    // Arm only; starting on press would swallow the second
-                    // click of a titlebar double-click (maximize/restore).
-                    this.drag_pending = true;
-                }),
-            )
-            .child(titlebar);
-            titlebar
+            // 窗口拖动由 dtk-gpui 的 Titlebar 自己处理（空白区按下 + move 时
+            // `start_window_move`；标签条/窗口按钮在自己的 mouse_down 里
+            // `prevent_default` 消费按下）。应用层不再重复实现：两处都调用
+            // `start_window_move` 会让第二次调用取消窗管已经开始的移动。
+            titlebar.into_any_element()
         };
 
         let panes = if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -7793,13 +7756,8 @@ impl Render for MainWindow {
                         }
                     }
                 }
-                if this.drag_pending && event.pressed_button == Some(MouseButton::Left) {
-                    this.drag_pending = false;
-                    window.start_window_move();
-                }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, _cx| {
-                this.drag_pending = false;
                 this.split_drag = None;
             }))
             .child(titlebar);
