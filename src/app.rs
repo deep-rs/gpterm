@@ -6231,7 +6231,7 @@ impl MainWindow {
             Some(DialogKind::CustomTheme) => self.render_custom_theme_dialog(window, cx),
             Some(DialogKind::About) => {
                 let product_icon = crate::icons::app_icon(128.0, window, cx);
-                AboutDialog::new("about-dialog")
+                let dialog = AboutDialog::new("about-dialog")
                     .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
                     .product_name(crate::t!("gpterm"))
@@ -6246,8 +6246,8 @@ impl MainWindow {
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
-                    }))
-                    .into_any_element()
+                    }));
+                self.modal(cx, "about-modal", dialog)
             }
             Some(DialogKind::RenameTab(index)) => self.render_rename_dialog(*index, cx),
             Some(DialogKind::ServerConfig(dialog)) => {
@@ -7548,6 +7548,10 @@ impl Render for MainWindow {
             dtk_gpui::widgets::live_window_radius()
         };
         let screen_filled = dtk_gpui::widgets::window_is_screen_filled(window, cx);
+        // 本窗口不用 WindowFrame 壳，必须自己声明客户端装饰：X11 下写
+        // `_MOTIF_WM_HINTS` / `_DEEPIN_*` 抑制窗管服务端标题栏。否则无合成器
+        // （或 gpui 判定不支持 CSD）时，窗管会在自绘标题栏上方再画一条。
+        dtk_gpui::widgets::window_shape::sync_window_radius(window, window_radius);
         let mode = cx.dtk_theme().size_mode();
         let tb_h = dtk_gpui::widgets::titlebar_height_for(mode);
         // dtk-gpui DTabBar 的规格高度：普通 40 / 紧凑 32（见
