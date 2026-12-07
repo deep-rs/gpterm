@@ -209,6 +209,9 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | 按住标题栏不能拖动窗口 | 应用层自己实现了 `start_window_move`，与 dtk-gpui `Titlebar` 内置拖动重复；第二次调用取消了窗管已开始的移动。另外标签条铺满中央区后，`TabBar` 对整行左键按下都 `prevent_default`，空白处也无法起拖 | 删除应用层的 `drag_pending` 拖动实现，交给 `Titlebar`；`TabBar` 只在真正命中标签时消费按下，空白区交给标题栏拖动（Qt 空白区 ignore 语义） | `xdotool` 拖动：图标区、标签条空白区窗口位置均发生变化；`widgets` 363 项单测通过 |
 | 汉堡菜单除“主题”外无响应 | 旧安装包（6.6.0，T31 之前构建）的菜单点击分发问题 | 当前源码已修复；本轮在 Xvfb 下点击“新建窗口”会开新窗口、点击“退出”进程退出 | 新旧二进制对照：`/usr/bin/deepin-terminal`（旧）点第一项无反应，`target/debug/gpui-term`（新）正常 |
 | 启动器名称 | 沿用“GPUI 终端” | 启动器与窗口/关于统一显示 `gpterm`（包名仍是 `gpui-term`，命令 `gpui-term`/`gterm`） | `debian/gpui-term.desktop` 的 `Name=gpterm` |
+| 标题栏底色与窗口不一致 | dtk-gpui `Titlebar` 用 `DPalette::Base`（浅色 #FFFFFF）作背景，窗口/标签条用 `Window`（#F8F8F8） | 改用 `Window`（Qt QWidget 默认 Window role） | 截图取色：标题栏 (5,5)=#F8F8F8，与标签条 (700,15) 一致；改前为 #FFFFFF |
+| 窗口只有上面两个圆角 | 根容器按实际几何判定“铺满显示区”而画方角，`Titlebar` 只看应用自己的 `maximized` 状态；窗管最大化/平铺后状态滞后，导致上圆下方 | `Titlebar` 的方角判定改为 `maximized || window.is_maximized() || screen_filled`，与根容器同源 | Xvfb 下用 `wmctrl` 外部最大化后复测 |
+| 汉堡菜单项时灵时不灵 | `TitlebarMenu` 面板没有 `occlude()`：压在下方的全窗口关闭遮罩和菜单项同时收到左键按下，遮罩在按下时就关掉菜单，真实鼠标抬起时 click 已随菜单消失（合成点击的 down/up 同批处理，所以自动化测试常能通过） | dtk-gpui `TitlebarMenu` 根节点加 `.occlude()` | `GPUI_TERM_MENU_TRACE=1` 日志：修复前点菜单项先出现 `scrim down left` 再出现 `item action=6`；修复后点菜单项只有 `item`，点空白只有 `scrim`；Xvfb 像素对比设置/帮助/关于均有可见变化 |
 
 ## 维护方式
 

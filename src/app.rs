@@ -3953,6 +3953,7 @@ impl MainWindow {
                 let _ = leaf_weak.update(cx, |this, cx| this.preview_theme(choice, cx));
             })
             .on_item(move |action, window, cx| {
+                menu_trace(format_args!("item action={action}"));
                 let _ = weak.update(cx, |this, cx| {
                     this.menu_open = false;
                     this.menu_submenu = None;
@@ -7493,6 +7494,16 @@ fn running_terminal_count(tab: &TabState, cx: &App) -> usize {
         .count()
 }
 
+/// 菜单交互诊断：`GPUI_TERM_MENU_TRACE=1` 时把菜单命中/分发打到 stderr。
+///
+/// 用于区分“点击被遮罩层吃掉”（命中问题）与“回调已分发但界面无变化”
+/// （渲染问题）——两者在用户环境里表现相同，日志能直接分辨。
+fn menu_trace(args: std::fmt::Arguments<'_>) {
+    if std::env::var_os("GPUI_TERM_MENU_TRACE").is_some() {
+        eprintln!("[menu] {args}");
+    }
+}
+
 /// 原版 `Utils::getExitDialogText` 的终端分支文案（zh_CN）：
 /// 单进程与多进程的译文相同，只是源串不同。
 fn close_confirm_text(_kind: CloseKind, count: usize) -> (&'static str, String) {
@@ -7630,7 +7641,10 @@ impl Render for MainWindow {
                 div().w_full().h(px(tab_h)).overflow_hidden().child(tabbar),
             )
             .buttons(default_window_buttons(true))
-            .maximized(self.maximized)
+            // 顶部圆角与根容器用同一判定：窗管最大化/平铺时 self.maximized
+            // 可能滞后，而根容器已按实际几何画方角；只看自身状态会出现
+            // “上面圆角、下面方角”的窗口。
+            .maximized(self.maximized || window.is_maximized() || screen_filled)
             .fullscreen(self.fullscreen)
             .separator_visible(true)
             .on_menu({
@@ -7638,6 +7652,7 @@ impl Render for MainWindow {
                 move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = !this.menu_open;
+                        menu_trace(format_args!("toggle menu open={}", this.menu_open));
                         this.dialog = None;
                         this.custom_theme = None;
                         if this.menu_open {
@@ -7801,6 +7816,7 @@ impl Render for MainWindow {
                     .right(px(0.))
                     .bottom(px(0.))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _window, cx| {
+                        menu_trace(format_args!("scrim down left"));
                         this.menu_open = false;
                         this.menu_submenu = None;
                         this.restore_theme_preview(cx);
@@ -7808,6 +7824,7 @@ impl Render for MainWindow {
                         cx.notify();
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _window, cx| {
+                        menu_trace(format_args!("scrim down right"));
                         this.menu_open = false;
                         this.menu_submenu = None;
                         this.restore_theme_preview(cx);
