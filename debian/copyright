@@ -1,6 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: gpui-term
-Source: https://github.com/linuxdeepin/deepin-terminal
+Comment: Behavior-compatible reimplementation of Deepin Terminal 6.5.22
+ (https://github.com/linuxdeepin/deepin-terminal).
 
 Files: *
 Copyright: 2026 GPUI Terminal contributors
@@ -17,10 +18,3 @@ License: GPL-3+
  .
  On Debian systems, the complete text of the GNU General Public License
  version 3 can be found in /usr/share/common-licenses/GPL-3.
-
-Files: vendor/*
-Copyright: respective upstream authors
-License: Expat
- The bundled Rust crates and dtk-gpui sources are distributed under their
- respective permissive licenses (MIT/Apache-2.0). See each vendored
- crate's metadata for the exact terms.

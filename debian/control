@@ -6,7 +6,6 @@ Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config,
  libdbus-1-dev, libfontconfig1-dev, libfreetype6-dev, libgl-dev,
  libwayland-dev, libx11-dev, libxcb1-dev, libxkbcommon-dev
 Standards-Version: 4.6.2
-Homepage: https://github.com/linuxdeepin/deepin-terminal
 
 Package: gpui-term
 Architecture: any

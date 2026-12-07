@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "project": "deepin-terminal",
+  "project": "gpui-term",
   "created": "2026-12-03T14:39:09+08:00",
-  "updated": "2026-12-06T17:27:59+08:00",
+  "updated": "2026-12-07T21:39:53+08:00",
   "status": "done",
   "strict_stop": true,
   "auto_relay": true,
@@ -302,22 +302,30 @@
       "n": 37,
       "session_id": "sess_a3698415-9fe6-4d7a-945a-110e29a40101",
       "started": "2026-12-05T10:45:07+08:00",
-      "ended": null,
+      "ended": "2026-12-07T21:39:53+08:00",
       "handoff": null,
-      "status": "active"
+      "status": "skipped"
     },
     {
       "n": 38,
       "session_id": "sess_e7aad056-e7b2-488f-8116-05c545fa4a18",
       "started": "2026-12-05T10:46:50+08:00",
-      "ended": null,
+      "ended": "2026-12-07T21:39:53+08:00",
       "handoff": null,
-      "status": "active"
+      "status": "skipped"
     },
     {
       "n": 39,
       "session_id": "sess_af60eed2-13b8-4a3f-bd2d-2dfdb85fc0b2",
       "started": "2026-12-05T14:26:16+08:00",
+      "ended": "2026-12-07T21:39:53+08:00",
+      "handoff": null,
+      "status": "skipped"
+    },
+    {
+      "n": 40,
+      "session_id": "sess_41157c6e-6db8-4d5a-9d43-5231f84bfd71",
+      "started": "2026-12-07T21:39:53+08:00",
       "ended": null,
       "handoff": null,
       "status": "active"
