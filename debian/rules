@@ -28,8 +28,8 @@ override_dh_auto_install:
 	# DConfig 元数据必须放在标准的 /usr/share/dsg/configs/<appid>/ 下，
 	# dde-dconfig 才能发现 appid（原版 CMake 的 /usr/share/dsg/config 是
 	# 旧路径，本机 dde-dconfig list 找不到 org.deepin.terminal 即因此）。
-	install -D -m 0644 assets/config/dconfig/org.gpui.term.json \
-		debian/gpui-term/usr/share/dsg/configs/org.gpui.term/org.gpui.term.json
+	install -D -m 0644 assets/config/dconfig/org.velaos.term.json \
+		debian/gpui-term/usr/share/dsg/configs/org.velaos.term/org.velaos.term.json
 	# 不再安装 deepin-debug-config 元数据：它要求系统存在
 	# deepin-terminal_debug.sh，而该脚本用原版 appid org.deepin.terminal
 	# 调 dde-dconfig，安装时触发器必然失败。gpui-term 没有对应的系统脚本。

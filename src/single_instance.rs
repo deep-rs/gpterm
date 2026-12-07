@@ -8,7 +8,7 @@
 //! 已有实例后退出。注册失败一律按“已有实例”处理，与原版 `initDBus()`
 //! 返回 false 的分支一致。
 //!
-//! 本项目改名 gpui-term 后使用自己的服务名 `org.gpui.term`：继续用原版名字会
+//! 本项目改名 gpui-term 后使用自己的服务名 `org.velaos.term`：继续用原版名字会
 //! 与原版 deepin-terminal（或旧包）互相“认为对方已运行”，把参数转发给别的
 //! 进程。
 
@@ -23,9 +23,9 @@ use zbus::{MatchRule, Message};
 
 /// 单实例服务名：与原版 `dbusmanager.h` 的 `TERMINALSERVER` /
 /// `TERMINALINTERFACE` 同构，但改用本应用自己的 id，避免与原版终端冲突。
-pub const SERVICE: &str = "org.gpui.term";
+pub const SERVICE: &str = "org.velaos.term";
 pub const PATH: &str = "/window";
-pub const INTERFACE: &str = "org.gpui.term";
+pub const INTERFACE: &str = "org.velaos.term";
 
 /// 本进程能否成为主实例。
 pub enum Role {

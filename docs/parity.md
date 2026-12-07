@@ -1,7 +1,7 @@
 # 功能对照矩阵（vs Deepin Terminal 6.5.22）
 
 本文件逐项对照原版 Qt/DTK 实现与本仓 Rust/dtk-gpui 实现，是里程碑 M1–M8 的验收清单。
-应用对外身份已改为 `gpui-term`（短命令 `gterm`，DConfig id `org.gpui.term`），见文末
+应用对外身份已改为 `gpui-term`（短命令 `gterm`，DConfig id `org.velaos.term`），见文末
 「应用身份改名记录」；用户配置路径仍与原版兼容。
 
 - **功能基线**：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
@@ -189,8 +189,8 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | Cargo 包 / 二进制 | `deepin-terminal` | `gpui-term`（短别名 `gterm`） |
 | deb 包名 | `deepin-terminal` | `gpui-term` |
 | desktop / 图标 | `deepin-terminal.desktop` / `deepin-terminal.svg` | `gpui-term.desktop` / `gpui-term.svg` |
-| DConfig 应用 id | `org.deepin.terminal` | `org.gpui.term` |
-| 单实例 D-Bus 服务 | `com.deepin.terminal.reborn` | `org.gpui.term`（对象 `/window`、方法 `entry(as)` 不变） |
+| DConfig 应用 id | `org.deepin.terminal` | `org.velaos.term` |
+| 单实例 D-Bus 服务 | `com.deepin.terminal.reborn` | `org.velaos.term`（对象 `/window`、方法 `entry(as)` 不变） |
 | 用户配置目录 | `~/.config/deepin/deepin-terminal` | **保持不变**（与原版双向兼容） |
 | 应用版本 | `6.6.0`（旧同名包） | `0.1.0`（新包首个版本） |
 

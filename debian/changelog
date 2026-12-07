@@ -1,7 +1,7 @@
 gpui-term (0.1.0) unstable; urgency=medium
 
   * Rename package/binary from deepin-terminal to gpui-term (short alias
-    gterm) and use app id org.gpui.term, so it no longer conflicts with the
+    gterm) and use app id org.velaos.term, so it no longer conflicts with the
     original Deepin Terminal package, desktop file, icon or D-Bus name.
   * Install DConfig metadata under /usr/share/dsg/configs/<appid>, which is
     where dde-dconfig actually looks for it.

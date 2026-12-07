@@ -593,8 +593,8 @@ fn dde_config(args: &[&str]) -> Option<String> {
 
 /// 终端的 DConfig 应用 id。原版是 `org.deepin.terminal`（`DSGApplication::id()`
 /// 由应用管理器给出，不是二进制名）；本项目改名 gpui-term 后用
-/// `org.gpui.term`，避免与原版共用同一份 DTK 偏好设置。
-const APP_ID: &str = "org.gpui.term";
+/// `org.velaos.term`，避免与原版共用同一份 DTK 偏好设置。
+const APP_ID: &str = "org.velaos.term";
 const DTK_PREFERENCE: &str = "org.deepin.dtk.preference";
 
 /// 读取本应用的 DTK 主题类型（`themeType`：0 跟随 / 1 浅色 / 2 深色）。

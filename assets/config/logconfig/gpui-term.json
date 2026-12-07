@@ -4,14 +4,14 @@
   "submodules": [
     {
       "name": "main",
-      "filter": "org.gpui.term",
+      "filter": "org.velaos.term",
       "exec": "/usr/bin/gpui-term",
       "logType": "journal",
       "logPath": "~/.cache/gpui-term/gpui-term.log"
     },
     {
       "name": "common",
-      "filter": "org.gpui.term.common",
+      "filter": "org.velaos.term.common",
       "exec": "/usr/bin/gpui-term",
       "logType": "journal",
       "logPath": "~/.cache/gpui-term/gpui-term.log"

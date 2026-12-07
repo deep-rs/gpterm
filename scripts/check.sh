@@ -43,7 +43,7 @@ grep -q 'usr/share/icons/hicolor/scalable/apps/gpui-term.svg' debian/rules ||
     fail "debian/rules 未安装应用图标"
 grep -q 'ln -sf gpui-term debian/gpui-term/usr/bin/gterm' debian/rules ||
     fail "debian/rules 未安装 gterm 别名"
-grep -q 'usr/share/dsg/configs/org.gpui.term/org.gpui.term.json' debian/rules ||
+grep -q 'usr/share/dsg/configs/org.velaos.term/org.velaos.term.json' debian/rules ||
     fail "debian/rules 未把 DConfig 元数据装到标准路径"
 if grep -Eq '^[[:space:]]*install.*deepin-debug-config' debian/rules; then
     fail "debian/rules 不应安装 deepin-debug-config（安装触发器会失败）"

@@ -5,7 +5,7 @@ Deepin Terminal 的功能与交互，作为独立应用 `gpui-term`（短命令 
 不占用原版 `deepin-terminal` 的包名、桌面文件、图标或 D-Bus 名，并作为
 `dtk-gpui` 的真实应用验证。
 
-DConfig 应用 id：`org.gpui.term`。用户配置仍沿用原版
+DConfig 应用 id：`org.velaos.term`。用户配置仍沿用原版
 `~/.config/deepin/deepin-terminal/`，与原版双向兼容。
 
 ## 基线与版本
@@ -67,7 +67,7 @@ sudo apt -f install                  # 仅在提示缺少依赖时执行
 ```
 
 安装后可用 `gpui-term` 或短别名 `gterm` 启动；桌面文件为
-`gpui-term.desktop`（启动器显示名 `gpterm`），应用 id 为 `org.gpui.term`。
+`gpui-term.desktop`（启动器显示名 `gpterm`），应用 id 为 `org.velaos.term`。
 
 ## 命令行
 

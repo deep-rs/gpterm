@@ -7,7 +7,7 @@
 
 - 用 Rust 在 GPUI Kit + `dtk-gpui` 上 1:1 复刻 Deepin Terminal 6.5.22；旧同名包曾到 6.6.0，
   改名后的独立包 `gpui-term` 从 0.1.0 起。
-- 对外身份是独立应用 `gpui-term`（短命令 `gterm`），DConfig 应用 id `org.gpui.term`；
+- 对外身份是独立应用 `gpui-term`（短命令 `gterm`），DConfig 应用 id `org.velaos.term`；
   不得再占用原版 `deepin-terminal` 的包名、`/usr/bin` 文件名、desktop/图标名或 D-Bus 名。
 - 功能基线只有一份：`~/work/repo/deepin-terminal` tag `6.5.22`（commit `625d610e`）。
   系统 `/usr/bin/deepin-terminal` 是 6.5.40，**不得**拿它的行为当基线。
