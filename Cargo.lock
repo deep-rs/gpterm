@@ -1349,6 +1349,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 [[package]]
 name = "dtk-gpui"
 version = "0.2.0"
+source = "git+https://github.com/re2zero/dtk-gpui.git?branch=main#c16099478724aa762325d6d3696e671f5ca28cbb"
 dependencies = [
  "gpui-kit",
  "icons",
@@ -3306,6 +3307,7 @@ dependencies = [
 [[package]]
 name = "icons"
 version = "0.2.0"
+source = "git+https://github.com/re2zero/dtk-gpui.git?branch=main#c16099478724aa762325d6d3696e671f5ca28cbb"
 dependencies = [
  "gpui-kit",
  "image",
@@ -6754,6 +6756,7 @@ dependencies = [
 [[package]]
 name = "theme"
 version = "0.2.0"
+source = "git+https://github.com/re2zero/dtk-gpui.git?branch=main#c16099478724aa762325d6d3696e671f5ca28cbb"
 dependencies = [
  "gpui-kit",
  "log",
@@ -7822,6 +7825,7 @@ dependencies = [
 [[package]]
 name = "widgets"
 version = "0.2.0"
+source = "git+https://github.com/re2zero/dtk-gpui.git?branch=main#c16099478724aa762325d6d3696e671f5ca28cbb"
 dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
