@@ -17,6 +17,7 @@ use alacritty_terminal::vte::ansi::{
 };
 use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender, unbounded};
+use dtk_gpui::theme::ActiveDtkTheme as _;
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -821,6 +822,12 @@ struct StyleKey {
 
 fn rgba(scheme_color: crate::theme::Rgb) -> [u8; 4] {
     [scheme_color.r, scheme_color.g, scheme_color.b, 255]
+}
+
+/// DTK 调色板颜色（0..1 浮点）→ 终端用的 8 位 RGB。
+fn dtk_rgb(color: dtk_gpui::theme::DtkColor) -> crate::theme::Rgb {
+    let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    crate::theme::Rgb::new(channel(color.r), channel(color.g), channel(color.b))
 }
 
 fn hsla_from(rgba_value: [u8; 4]) -> gpui_kit::Hsla {
@@ -2411,7 +2418,14 @@ impl Terminal {
         }
     }
 
-    fn build_rows(&self, font: Font, font_size: Pixels, window: &mut Window) -> Vec<ShapedLine> {
+    fn build_rows(
+        &self,
+        font: Font,
+        font_size: Pixels,
+        window: &mut Window,
+        selection: &[(usize, usize, usize)],
+        selection_colors: (crate::theme::Rgb, crate::theme::Rgb),
+    ) -> Vec<ShapedLine> {
         let content = self.term.renderable_content();
         let offset = self.term.grid().display_offset();
         let mut rows: Vec<Vec<alacritty_terminal::grid::Indexed<&Cell>>> =
@@ -2430,7 +2444,8 @@ impl Terminal {
         }
 
         rows.into_iter()
-            .map(|cells| {
+            .enumerate()
+            .map(|(row, cells)| {
                 let mut text = String::new();
                 let mut runs: Vec<TextRun> = Vec::new();
                 let mut current: Option<(StyleKey, usize)> = None;
@@ -2485,6 +2500,10 @@ impl Terminal {
                     if cell.flags.contains(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                         continue;
                     }
+                    let column = cell.point.column.0;
+                    let selected = selection
+                        .iter()
+                        .any(|(r, start, end)| *r == row && column >= *start && column < *end);
                     let inverse = cell.flags.contains(Flags::INVERSE);
                     let mut fg = self.resolve_color(cell.fg);
                     let mut bg = self.resolve_color(cell.bg);
@@ -2493,10 +2512,19 @@ impl Terminal {
                     }
                     let mut fg_bytes = rgba(fg);
                     let bg_bytes = rgba(bg);
-                    if cell.flags.contains(Flags::DIM) {
+                    if cell.flags.contains(Flags::DIM) && !selected {
                         fg_bytes = rgba(fg.blend(bg, 0.45));
                     }
-                    let bg = if bg_bytes == bg_default { None } else { Some(bg_bytes) };
+                    // 选中单元直接换成系统高亮前景/背景（Qt 的
+                    // Highlight/HighlightedText），保证任何配色下都可见。
+                    let bg = if selected {
+                        fg_bytes = rgba(selection_colors.0);
+                        Some(rgba(selection_colors.1))
+                    } else if bg_bytes == bg_default {
+                        None
+                    } else {
+                        Some(bg_bytes)
+                    };
                     let style = StyleKey {
                         fg: fg_bytes,
                         bg,
@@ -2564,7 +2592,11 @@ impl Terminal {
             .collect()
     }
 
-    fn selection_rects(&self) -> Vec<(usize, usize, usize, usize)> {
+    /// 选区按视口行展开为 `(行, 起始列, 结束列[不含])`。
+    ///
+    /// 多行普通选区首行从起点列到行末、末行从 0 到终点列；块选区每行都取
+    /// 相同的列区间。逐行给区间而不是一个大矩形，才能只高亮真正选中的格。
+    fn selection_rows(&self) -> Vec<(usize, usize, usize)> {
         let Some(selection) = self.term.selection.as_ref() else {
             return Vec::new();
         };
@@ -2577,21 +2609,30 @@ impl Terminal {
         let (Some(start), Some(end)) = (start, end) else {
             return Vec::new();
         };
+        let first = start.line.min(end.line);
+        let last = start.line.max(end.line);
         if range.is_block {
-            vec![(
-                start.line.min(end.line),
-                start.column.min(end.column).0,
-                start.line.max(end.line),
-                start.column.max(end.column).0.saturating_add(1),
-            )]
-        } else {
-            vec![(
-                start.line.min(end.line),
-                start.column.0,
-                end.line.max(start.line),
-                end.column.0.saturating_add(1),
-            )]
+            let from = start.column.min(end.column).0;
+            let to = start.column.max(end.column).0.saturating_add(1);
+            return (first..=last).map(|row| (row, from, to)).collect();
         }
+        // 普通选区：起点/终点可能在跨越行后互换。
+        let (head_line, head_col, tail_line, tail_col) = if start.line <= end.line {
+            (start.line, start.column.0, end.line, end.column.0)
+        } else {
+            (end.line, end.column.0, start.line, start.column.0)
+        };
+        (first..=last)
+            .map(|row| {
+                let from = if row == head_line { head_col } else { 0 };
+                let to = if row == tail_line {
+                    tail_col.saturating_add(1)
+                } else {
+                    self.cols
+                };
+                (row, from, to)
+            })
+            .collect()
     }
 
     fn search_ranges(&self) -> Vec<Vec<(usize, usize)>> {
@@ -2945,20 +2986,21 @@ impl Render for Terminal {
         self.window_handle = Some(window.window_handle());
         let font_px = px(metrics.font_px);
         let line_height_px = px(metrics.line_height);
-        let rows = self.build_rows(face, font_px, window);
-        let selection = self.selection_rects();
+        // 选区按 Qt 的 Highlight/HighlightedText 配色渲染：只叠一层半透明色
+        // 在用户看来几乎等于没有选中效果。
+        let palette = cx.dtk_palette().clone();
+        let selection_colors = (
+            dtk_rgb(palette.highlighted_text()),
+            dtk_rgb(palette.highlight()),
+        );
+        let selection = self.selection_rows();
+        let rows = self.build_rows(face, font_px, window, &selection, selection_colors);
         let search = self.search_ranges();
         // 原版仅在窗口特效开启时应用不透明度：`setTermOpacity` 在没有
         // `hasBlurWindow()` 的环境里强制 1.0（termwidget.cpp:1153-1166）。
         let opacity =
             dtk_gpui::widgets::window_effects::effective_opacity(self.settings.opacity);
         let background = theme::terminal_background(&self.scheme, opacity);
-        let selection_color = hsla_from([
-            self.scheme.colors[4].r,
-            self.scheme.colors[4].g,
-            self.scheme.colors[4].b,
-            90,
-        ]);
         let search_color = hsla(1.0, 0.75, 0.15, 0.35);
         // 原版光标：形状/闪烁来自设置（DECSCUSR 可覆盖），只有获得焦点的
         // TerminalDisplay 才闪烁；失焦时画实心（块光标改为描边）。
@@ -3002,7 +3044,6 @@ impl Render for Terminal {
         let ime_focus = self.focus_handle.clone();
         let cell_width = self.cell_width;
         let row_height = self.line_height;
-        let cols = self.cols;
 
         let canvas_element = canvas(
             move |bounds, _window, cx| {
@@ -3070,13 +3111,26 @@ impl Render for Terminal {
                         }
                     }
                 }
+                // GPUI 的 ShapedLine::paint 只画字形/装饰，不画 TextRun 的背景；
+                // 背景必须单独走 paint_background。漏掉这一步时，反色（nvtop
+                // 选中行）和选区背景都会被静默丢弃。
                 for (row, line) in rows.iter().enumerate() {
                     let origin = Point::new(
                         bounds.origin.x,
                         bounds.origin.y + px(row_height * row as f32),
                     );
-                    let _ = line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
+                    let _ = line.paint_background(
+                        origin,
+                        line_height_px,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
+                // 高亮先画、文字后画：选区/搜索命中是文字的背景色。反过来
+                // （先画文字再盖高亮）选中区域的字符会被高亮色遮住，nvtop 等
+                // 程序的选中行和复制选区都会“只剩高亮、看不见字”。
                 for (row, ranges) in search.iter().enumerate() {
                     for (start, end) in ranges {
                         let rect = Bounds {
@@ -3089,27 +3143,12 @@ impl Render for Terminal {
                         window.paint_quad(fill(rect, search_color));
                     }
                 }
-                // 选中的命中（上一次 next/prev 结果）画在黄色搜索高亮之上。
-                for (start_row, start_col, end_row, end_col) in selection {
-                    for row in start_row..=end_row {
-                        if row >= (bounds.size.height.as_f32() / row_height) as usize {
-                            break;
-                        }
-                        let x = bounds.origin.x + px(start_col as f32 * cell_width);
-                        let width = if start_row == end_row {
-                            px((end_col.saturating_sub(start_col)) as f32 * cell_width)
-                        } else {
-                            px((cols.saturating_sub(start_col)) as f32 * cell_width)
-                        };
-                        let y = bounds.origin.y + px(row as f32 * row_height);
-                        window.paint_quad(fill(
-                            Bounds {
-                                origin: Point::new(x, y),
-                                size: size(width, line_height_px),
-                            },
-                            selection_color,
-                        ));
-                    }
+                for (row, line) in rows.iter().enumerate() {
+                    let origin = Point::new(
+                        bounds.origin.x,
+                        bounds.origin.y + px(row_height * row as f32),
+                    );
+                    let _ = line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
                 }
             },
         )

@@ -211,6 +211,7 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | 启动器名称 | 沿用“GPUI 终端” | 启动器与窗口/关于统一显示 `gpterm`（包名仍是 `gpui-term`，命令 `gpui-term`/`gterm`） | `debian/gpui-term.desktop` 的 `Name=gpterm` |
 | 标题栏底色与窗口不一致 | dtk-gpui `Titlebar` 用 `DPalette::Base`（浅色 #FFFFFF）作背景，窗口/标签条用 `Window`（#F8F8F8） | 改用 `Window`（Qt QWidget 默认 Window role） | 截图取色：标题栏 (5,5)=#F8F8F8，与标签条 (700,15) 一致；改前为 #FFFFFF |
 | 窗口只有上面两个圆角 | 根容器按实际几何判定“铺满显示区”而画方角，`Titlebar` 只看应用自己的 `maximized` 状态；窗管最大化/平铺后状态滞后，导致上圆下方 | `Titlebar` 的方角判定改为 `maximized || window.is_maximized() || screen_filled`，与根容器同源 | Xvfb 下用 `wmctrl` 外部最大化后复测 |
+| 选中/反色高亮背景不显示 | `ShapedLine::paint` 只画字形与装饰，`TextRun` 的背景必须单独调用 `paint_background`；终端从未调用，反色（nvtop 选中行）和选区背景都被静默丢弃。选区此前还只是 `Color4` 的 35% 叠色 | 增加背景绘制 pass（背景 → 搜索命中 → 文字）；选区按视口逐行展开，选中单元改用 DTK `Highlight` 背景 + `HighlightedText` 前景（Qt 语义） | Xvfb 截屏：反色行出现 144×60 高亮块，纯绿色像素 225 → 2288；148 项单测通过。注：早前误把 3074 px `#024CCA` 当作选区证据，那其实是活动标签的底色 |
 | 汉堡菜单项时灵时不灵 | `TitlebarMenu` 面板没有 `occlude()`：压在下方的全窗口关闭遮罩和菜单项同时收到左键按下，遮罩在按下时就关掉菜单，真实鼠标抬起时 click 已随菜单消失（合成点击的 down/up 同批处理，所以自动化测试常能通过） | dtk-gpui `TitlebarMenu` 根节点加 `.occlude()` | `GPUI_TERM_MENU_TRACE=1` 日志：修复前点菜单项先出现 `scrim down left` 再出现 `item action=6`；修复后点菜单项只有 `item`，点空白只有 `scrim`；Xvfb 像素对比设置/帮助/关于均有可见变化 |
 
 ## 维护方式

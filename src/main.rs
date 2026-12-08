@@ -26,6 +26,34 @@ use gpui_kit::{
     WindowDecorations, WindowOptions, px, size,
 };
 
+/// `GPUI_TERM_LOG=1` 时把 `log` 记录打到 stderr。
+///
+/// GPUI/wgpu 的适配器选择、surface 配置与 present 失败只走 `log`；不装
+/// logger 时这些诊断全部丢失（窗口空白时无从判断是哪一层失败）。默认关闭，
+/// 避免污染正常启动。
+struct StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Debug
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{} {}] {}",
+                record.level(),
+                record.target(),
+                record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static STDERR_LOGGER: StderrLogger = StderrLogger;
+
 /// 原版 `WINDOW_DEFAULT_WIDTH/HEIGHT`（`src/common/utils.h`）。
 const DEFAULT_WINDOW_WIDTH: f32 = 1000.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 600.0;
@@ -309,6 +337,10 @@ fn open_quake_window(
 }
 
 fn main() {
+    if std::env::var_os("GPUI_TERM_LOG").is_some() {
+        let _ = log::set_logger(&STDERR_LOGGER);
+        log::set_max_level(log::LevelFilter::Debug);
+    }
     // 原版 main()：先把 dsg-terminal-exec:// 转成 `-e`，并在未指定工作目录时
     // 补当前目录；这串参数也用于转发给已运行实例。
     let mut raw_args = std::env::args();

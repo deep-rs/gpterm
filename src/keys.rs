@@ -106,19 +106,35 @@ pub fn encode_with_mode(key: &str, mods: Modifiers, app_cursor: bool) -> Option<
         _ if lower.starts_with('f') && lower[1..].parse::<u8>().is_ok() => {
             let n: u8 = lower[1..].parse().unwrap();
             if (1..=12).contains(&n) {
-                let prefix = match n {
-                    1..=4 => "\x1bO".to_string(),
-                    _ => format!("\x1b[{};", n + 11),
-                };
+                let m = modifier_param(mods);
                 if n <= 4 {
+                    // F1–F4 是 SS3 P/Q/R/S；带修饰键才用 CSI 1;<m>。
                     let final_byte = ["P", "Q", "R", "S"][(n - 1) as usize];
-                    if mods.control || mods.alt || mods.shift {
-                        format!("\x1b[1;{}{}", modifier_param(mods), final_byte).into_bytes()
+                    if m == 1 {
+                        format!("\x1bO{final_byte}").into_bytes()
                     } else {
-                        format!("{prefix}{final_byte}").into_bytes()
+                        format!("\x1b[1;{m}{final_byte}").into_bytes()
                     }
                 } else {
-                    format!("{prefix}{}~", modifier_param(mods)).into_bytes()
+                    // xterm 的 F5–F12 参数不是连续编号（F5=15、F6=17…F10=21、
+                    // F11=23、F12=24），且无修饰键时必须是 `CSI <n> ~`：
+                    // 旧实现写 `CSI <n>;1 ~`，ncurses 匹配不到 terminfo，nvtop
+                    // 等程序就收不到 F 键。
+                    let code = match n {
+                        5 => 15,
+                        6 => 17,
+                        7 => 18,
+                        8 => 19,
+                        9 => 20,
+                        10 => 21,
+                        11 => 23,
+                        _ => 24,
+                    };
+                    if m == 1 {
+                        format!("\x1b[{code}~").into_bytes()
+                    } else {
+                        format!("\x1b[{code};{m}~").into_bytes()
+                    }
                 }
             } else {
                 alt_prefix = false;
@@ -279,6 +295,30 @@ mod tests {
         assert_eq!(
             encode_with_mode("Up", Modifiers { control: true, ..Default::default() }, false),
             Some(b"\x1b[1;5A".to_vec())
+        );
+    }
+
+    #[test]
+    fn function_keys_use_xterm_sequences() {
+        let plain = Modifiers::default();
+        // F1–F4：SS3；无修饰键不能带 `;1`。
+        assert_eq!(encode_with_mode("F1", plain, false), Some(b"\x1bOP".to_vec()));
+        assert_eq!(encode_with_mode("F4", plain, false), Some(b"\x1bOS".to_vec()));
+        // F5–F12：xterm 的参数表是 15,17,18,19,20,21,23,24。
+        assert_eq!(encode_with_mode("F5", plain, false), Some(b"\x1b[15~".to_vec()));
+        assert_eq!(encode_with_mode("F6", plain, false), Some(b"\x1b[17~".to_vec()));
+        assert_eq!(encode_with_mode("F10", plain, false), Some(b"\x1b[21~".to_vec()));
+        assert_eq!(encode_with_mode("F11", plain, false), Some(b"\x1b[23~".to_vec()));
+        assert_eq!(encode_with_mode("F12", plain, false), Some(b"\x1b[24~".to_vec()));
+        // 带修饰键：`CSI <code> ; <m> ~`，F1–F4 为 `CSI 1 ; <m> P`。
+        let shift = Modifiers { shift: true, ..Default::default() };
+        assert_eq!(
+            encode_with_mode("F5", shift, false),
+            Some(b"\x1b[15;2~".to_vec())
+        );
+        assert_eq!(
+            encode_with_mode("F1", shift, false),
+            Some(b"\x1b[1;2P".to_vec())
         );
     }
 
