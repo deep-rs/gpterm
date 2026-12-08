@@ -2015,6 +2015,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpterm"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "async-channel",
+ "dirs 6.0.0",
+ "dtk-gpui",
+ "encoding_rs",
+ "gpui-kit",
+ "libc",
+ "log",
+ "once_cell",
+ "portable-pty",
+ "raw-window-handle",
+ "regex",
+ "serde",
+ "serde_json",
+ "toml 0.9.12+spec-1.1.0",
+ "unicode-width",
+ "x11rb",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2984,31 +3009,6 @@ name = "gpui-pre-ztracing-macro"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0de0aaa67d6974e0983f6d4ded918b73547db6cb82b61ac2de88576a45b0e81"
-
-[[package]]
-name = "gpui-term"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "async-channel",
- "dirs 6.0.0",
- "dtk-gpui",
- "encoding_rs",
- "gpui-kit",
- "libc",
- "log",
- "once_cell",
- "portable-pty",
- "raw-window-handle",
- "regex",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
- "unicode-width",
- "x11rb",
- "zbus 5.19.0",
-]
 
 [[package]]
 name = "granit-parser"

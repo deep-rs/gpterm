@@ -15,23 +15,21 @@ override_dh_auto_build:
 override_dh_auto_test:
 
 override_dh_auto_install:
-	install -D -m 0755 target/release/gpui-term \
-		debian/gpui-term/usr/bin/gpui-term
-	# 短命令别名：gterm -> gpui-term
-	ln -sf gpui-term debian/gpui-term/usr/bin/gterm
-	install -D -m 0644 debian/gpui-term.desktop \
-		debian/gpui-term/usr/share/applications/gpui-term.desktop
+	install -D -m 0755 target/release/gpterm \
+		debian/gpterm/usr/bin/gpterm
+	install -D -m 0644 debian/gpterm.desktop \
+		debian/gpterm/usr/share/applications/gpterm.desktop
 	# 配色/内置图标已通过 include_str!/include_bytes! 编译进二进制，
 	# 只安装桌面环境需要的 scalable 应用图标。
-	install -D -m 0644 assets/icons/logo/gpui-term.svg \
-		debian/gpui-term/usr/share/icons/hicolor/scalable/apps/gpui-term.svg
+	install -D -m 0644 assets/icons/logo/gpterm.svg \
+		debian/gpterm/usr/share/icons/hicolor/scalable/apps/gpterm.svg
 	# DConfig 元数据必须放在标准的 /usr/share/dsg/configs/<appid>/ 下，
 	# dde-dconfig 才能发现 appid（原版 CMake 的 /usr/share/dsg/config 是
 	# 旧路径，本机 dde-dconfig list 找不到 org.deepin.terminal 即因此）。
 	install -D -m 0644 assets/config/dconfig/org.velaos.term.json \
-		debian/gpui-term/usr/share/dsg/configs/org.velaos.term/org.velaos.term.json
+		debian/gpterm/usr/share/dsg/configs/org.velaos.term/org.velaos.term.json
 	# 不再安装 deepin-debug-config 元数据：它要求系统存在
 	# deepin-terminal_debug.sh，而该脚本用原版 appid org.deepin.terminal
-	# 调 dde-dconfig，安装时触发器必然失败。gpui-term 没有对应的系统脚本。
-	install -D -m 0644 assets/config/logconfig/gpui-term.json \
-		debian/gpui-term/usr/share/deepin-log-viewer/deepin-log.conf.d/gpui-term.json
+	# 调 dde-dconfig，安装时触发器必然失败。gpterm 没有对应的系统脚本。
+	install -D -m 0644 assets/config/logconfig/gpterm.json \
+		debian/gpterm/usr/share/deepin-log-viewer/deepin-log.conf.d/gpterm.json

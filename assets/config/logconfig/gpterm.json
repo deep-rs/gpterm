@@ -1,20 +1,20 @@
 {
-  "name": "gpui-term",
+  "name": "gpterm",
   "group": "",
   "submodules": [
     {
       "name": "main",
       "filter": "org.velaos.term",
-      "exec": "/usr/bin/gpui-term",
+      "exec": "/usr/bin/gpterm",
       "logType": "journal",
-      "logPath": "~/.cache/gpui-term/gpui-term.log"
+      "logPath": "~/.cache/gpterm/gpterm.log"
     },
     {
       "name": "common",
       "filter": "org.velaos.term.common",
-      "exec": "/usr/bin/gpui-term",
+      "exec": "/usr/bin/gpterm",
       "logType": "journal",
-      "logPath": "~/.cache/gpui-term/gpui-term.log"
+      "logPath": "~/.cache/gpterm/gpterm.log"
     }
   ],
   "visible": 1,

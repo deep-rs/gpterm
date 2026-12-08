@@ -5776,7 +5776,7 @@ impl MainWindow {
                     .child(
                         div()
                             .text_color(scheme.foreground.hsla())
-                            .child("$  sudo  apt  install  gpui-term"),
+                            .child("$  sudo  apt  install  gpterm"),
                     ),
             );
 
@@ -6264,7 +6264,7 @@ impl MainWindow {
                 let ok_label = if from_edit { crate::t!("确 认") } else { crate::t!("删 除") };
                 let weak = cx.weak_entity();
                 let mut dialog = Dialog::new("confirm-delete-item")
-                    .icon(DtkIcon::from_theme("gpui-term").size(px(28.)));
+                    .icon(DtkIcon::from_theme("gpterm").size(px(28.)));
                 dialog = if from_edit {
                     // 原版编辑对话框的删除链接：`dlgDelete->setTitle(...)`，
                     // 无正文，按钮是 取消 / 确认。
@@ -6311,7 +6311,7 @@ impl MainWindow {
                 let (title, message) = close_confirm_text(kind, count);
                 let confirm_weak = cx.weak_entity();
                 let dialog = Dialog::new("confirm-close-dialog")
-                    .icon(DtkIcon::from_theme("gpui-term").size(px(28.)))
+                    .icon(DtkIcon::from_theme("gpterm").size(px(28.)))
                     .title(title)
                     .message(message)
                     .button(DialogButton::new("confirm-close-cancel", crate::t!("取消")).on_click(

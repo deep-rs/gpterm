@@ -2,8 +2,9 @@
 /target/
 **/*.rs.bk
 
-# Debian 打包中间产物 / 安装树
+# Debian 打包中间产物 / 安装树（gpui-term 是改名前的旧构建树）
 /debian/gpui-term/
+/debian/gpterm/
 /debian/.debhelper/
 /debian/debhelper-build-stamp
 /debian/files

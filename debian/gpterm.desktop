@@ -2,36 +2,36 @@
 Categories=DDE;Utility;System;TerminalEmulator;
 Comment=Use the command line
 Comment[zh_CN]=使用命令行
-Exec=gpui-term %u
+Exec=gpterm %u
 GenericName=Terminal
 GenericName[zh_CN]=终端
-Icon=gpui-term
+Icon=gpterm
 Keywords=shell;prompt;command;commandline;
 Keywords[zh_CN]=shell;prompt;command;commandline;
 Name=gpterm
 Name[zh_CN]=gpterm
 StartupNotify=false
-TryExec=gpui-term
+TryExec=gpterm
 Type=Application
 Actions=new-window;quake-mode;
 MimeType=x-scheme-handler/dsg-terminal-exec
 
 [NewWindow Shortcut Group]
-Exec=gpui-term
+Exec=gpterm
 Name=New Window
 Name[zh_CN]=新建窗口
 
 [Quake Shortcut Group]
-Exec=gpui-term --quake-mode
+Exec=gpterm --quake-mode
 Name=Quake Terminal
 Name[zh_CN]=雷神终端
 
 [Desktop Action new-window]
-Exec=gpui-term
+Exec=gpterm
 Name=New Window
 Name[zh_CN]=新建窗口
 
 [Desktop Action quake-mode]
-Exec=gpui-term --quake-mode
+Exec=gpterm --quake-mode
 Name=Quake Terminal
 Name[zh_CN]=雷神终端

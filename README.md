@@ -1,7 +1,7 @@
-# gpui-term（Rust / dtk-gpui 终端）
+# gpterm（Rust / dtk-gpui 终端）
 
 用 Rust 在 [GPUI Kit](https://crates.io/crates/gpui-kit) + `dtk-gpui` 上 1:1 复刻
-Deepin Terminal 的功能与交互，作为独立应用 `gpui-term`（短命令 `gterm`）发布，
+Deepin Terminal 的功能与交互，作为独立应用 `gpterm`发布，
 不占用原版 `deepin-terminal` 的包名、桌面文件、图标或 D-Bus 名，并作为
 `dtk-gpui` 的真实应用验证。
 
@@ -26,7 +26,7 @@ M1–M7 已完成，M8 打包/回归/收尾中（2026-12）：
 - 原版用户配置（`config.conf`、`server-config.conf`、`command-config.conf`、
   `customTheme.colorscheme`、`wininfo-config.conf`）双向兼容，有 fixtures 往返测试；
 - 中英文 UI/CLI（`LANG`/`LANGUAGE` 中文或英文，默认中文）；
-- 0.1.0 deb 已构建并冒烟（`../gpui-term_0.1.0_amd64.deb`）。
+- 0.1.0 deb 已构建并冒烟（`../gpterm_0.1.0_amd64.deb`）。
 
 功能对照、证据与已知差异见 [docs/parity.md](docs/parity.md)。
 
@@ -52,7 +52,7 @@ cargo test --offline --locked
 dpkg-buildpackage -b -uc -us
 ```
 
-> `target/`、`debian/gpui-term/`、`debian/.debhelper/` 等构建产物已在
+> `target/`、`debian/gpterm/`、`debian/.debhelper/` 等构建产物已在
 > `.gitignore` 中排除，不要入库。
 
 ## 安装
@@ -62,12 +62,12 @@ dpkg-buildpackage -b -uc -us
 ```bash
 sudo apt remove deepin-terminal      # 如需保留原版终端，之后再 apt install deepin-terminal
 # 本地产物在用户家目录，apt 的 _apt 用户无权访问，会报权限错误：必须用 dpkg
-sudo dpkg -i ./gpui-term_0.1.0_amd64.deb
+sudo dpkg -i ./gpterm_0.1.0_amd64.deb
 sudo apt -f install                  # 仅在提示缺少依赖时执行
 ```
 
-安装后可用 `gpui-term` 或短别名 `gterm` 启动；桌面文件为
-`gpui-term.desktop`（启动器显示名 `gpterm`），应用 id 为 `org.velaos.term`。
+安装后用 `gpterm` 启动；桌面文件为
+`gpterm.desktop`（启动器显示名 `gpterm`），应用 id 为 `org.velaos.term`。
 
 ## 命令行
 

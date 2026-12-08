@@ -1,7 +1,7 @@
 # 功能对照矩阵（vs Deepin Terminal 6.5.22）
 
 本文件逐项对照原版 Qt/DTK 实现与本仓 Rust/dtk-gpui 实现，是里程碑 M1–M8 的验收清单。
-应用对外身份已改为 `gpui-term`（短命令 `gterm`，DConfig id `org.velaos.term`），见文末
+应用对外身份已统一为 `gpterm`（DConfig id `org.velaos.term`），见文末
 「应用身份改名记录」；用户配置路径仍与原版兼容。
 
 - **功能基线**：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
@@ -180,15 +180,17 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | T35 | 跨窗口拖标签合并 | `detach_tab` 释放点命中其他普通窗口时改走 `adopt_tab_at`；目标标签条按鼠标位置插入并激活，源窗口空则关闭；Xvfb 实测两窗口、插入下标、最后标签拖出关源窗 |
 | T36 | 标签溢出滚动箭头 | dtk-gpui `TabBar` 新增 `scroll_offset/scroll_inset`、16px 左右箭头与点击滚动；命中/拖动/外部插入全部按滚动偏移换算；单测 `overflow_scroll_reserves_button_inset`、dtk-gpui 357 项通过；Xvfb 实测 8 标签滚动与“+”按钮露出 |
 
-## 应用身份改名记录（2026-12-07）
+## 应用身份改名记录（2026-12-07，2026-12-08 统一为 gpterm）
 
-从 `deepin-terminal` 改为独立应用，避免与原版包互相覆盖：
+先从 `deepin-terminal` 改为独立应用 `gpui-term`（带 `gterm` 别名），随后把名称统一为
+`gpterm`：不再安装 `gterm` 别名，桌面文件/图标/包名也统一为 `gpterm`，避免一个应用三套名字。
+app id 与用户配置目录的约定不变。
 
 | 项 | 旧 | 新 |
 | --- | --- | --- |
-| Cargo 包 / 二进制 | `deepin-terminal` | `gpui-term`（短别名 `gterm`） |
-| deb 包名 | `deepin-terminal` | `gpui-term` |
-| desktop / 图标 | `deepin-terminal.desktop` / `deepin-terminal.svg` | `gpui-term.desktop` / `gpui-term.svg` |
+| Cargo 包 / 二进制 | `deepin-terminal` | `gpterm` |
+| deb 包名 | `deepin-terminal` | `gpterm` |
+| desktop / 图标 | `deepin-terminal.desktop` / `deepin-terminal.svg` | `gpterm.desktop` / `gpterm.svg` |
 | DConfig 应用 id | `org.deepin.terminal` | `org.velaos.term` |
 | 单实例 D-Bus 服务 | `com.deepin.terminal.reborn` | `org.velaos.term`（对象 `/window`、方法 `entry(as)` 不变） |
 | 用户配置目录 | `~/.config/deepin/deepin-terminal` | **保持不变**（与原版双向兼容） |
@@ -207,8 +209,8 @@ T34–T36 收口三项 P2 差异，均有单测与 Xvfb 手工证据：
 | 问题 | 根因 | 修复 | 证据 |
 | --- | --- | --- | --- |
 | 按住标题栏不能拖动窗口 | 应用层自己实现了 `start_window_move`，与 dtk-gpui `Titlebar` 内置拖动重复；第二次调用取消了窗管已开始的移动。另外标签条铺满中央区后，`TabBar` 对整行左键按下都 `prevent_default`，空白处也无法起拖 | 删除应用层的 `drag_pending` 拖动实现，交给 `Titlebar`；`TabBar` 只在真正命中标签时消费按下，空白区交给标题栏拖动（Qt 空白区 ignore 语义） | `xdotool` 拖动：图标区、标签条空白区窗口位置均发生变化；`widgets` 363 项单测通过 |
-| 汉堡菜单除“主题”外无响应 | 旧安装包（6.6.0，T31 之前构建）的菜单点击分发问题 | 当前源码已修复；本轮在 Xvfb 下点击“新建窗口”会开新窗口、点击“退出”进程退出 | 新旧二进制对照：`/usr/bin/deepin-terminal`（旧）点第一项无反应，`target/debug/gpui-term`（新）正常 |
-| 启动器名称 | 沿用“GPUI 终端” | 启动器与窗口/关于统一显示 `gpterm`（包名仍是 `gpui-term`，命令 `gpui-term`/`gterm`） | `debian/gpui-term.desktop` 的 `Name=gpterm` |
+| 汉堡菜单除“主题”外无响应 | 旧安装包（6.6.0，T31 之前构建）的菜单点击分发问题 | 当前源码已修复；本轮在 Xvfb 下点击“新建窗口”会开新窗口、点击“退出”进程退出 | 新旧二进制对照：`/usr/bin/deepin-terminal`（旧）点第一项无反应，`target/debug/gpterm`（新）正常 |
+| 启动器名称 | 沿用“GPUI 终端” | 启动器与窗口/关于统一显示 `gpterm`（包名与命令均为 `gpterm`） | `debian/gpterm.desktop` 的 `Name=gpterm` |
 | 标题栏底色与窗口不一致 | dtk-gpui `Titlebar` 用 `DPalette::Base`（浅色 #FFFFFF）作背景，窗口/标签条用 `Window`（#F8F8F8） | 改用 `Window`（Qt QWidget 默认 Window role） | 截图取色：标题栏 (5,5)=#F8F8F8，与标签条 (700,15) 一致；改前为 #FFFFFF |
 | 窗口只有上面两个圆角 | 根容器按实际几何判定“铺满显示区”而画方角，`Titlebar` 只看应用自己的 `maximized` 状态；窗管最大化/平铺后状态滞后，导致上圆下方 | `Titlebar` 的方角判定改为 `maximized || window.is_maximized() || screen_filled`，与根容器同源 | Xvfb 下用 `wmctrl` 外部最大化后复测 |
 | 选中/反色高亮背景不显示 | `ShapedLine::paint` 只画字形与装饰，`TextRun` 的背景必须单独调用 `paint_background`；终端从未调用，反色（nvtop 选中行）和选区背景都被静默丢弃。选区此前还只是 `Color4` 的 35% 叠色 | 增加背景绘制 pass（背景 → 搜索命中 → 文字）；选区按视口逐行展开，选中单元改用 DTK `Highlight` 背景 + `HighlightedText` 前景（Qt 语义） | Xvfb 截屏：反色行出现 144×60 高亮块，纯绿色像素 225 → 2288；148 项单测通过。注：早前误把 3074 px `#024CCA` 当作选区证据，那其实是活动标签的底色 |

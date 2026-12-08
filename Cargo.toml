@@ -1,5 +1,5 @@
 [package]
-name = "gpui-term"
+name = "gpterm"
 version = "0.1.0"
 edition = "2024"
 description = "Deepin Terminal re-implemented on GPUI Kit + dtk-gpui"
@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
-name = "gpui-term"
+name = "gpterm"
 path = "src/main.rs"
 
 [dependencies]

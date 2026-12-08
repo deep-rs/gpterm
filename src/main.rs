@@ -138,7 +138,7 @@ pub(crate) fn base_window_options(
         window_decorations: Some(WindowDecorations::Client),
         window_background,
         icon: dtk_gpui::icons::render::rasterize_svg(
-            include_bytes!("../assets/icons/logo/gpui-term.svg"),
+            include_bytes!("../assets/icons/logo/gpterm.svg"),
             None,
             64,
         )
@@ -263,7 +263,7 @@ fn open_terminal_window(
             }
         }
         Err(error) => eprintln!(
-            "gpui-term: {}",
+            "gpterm: {}",
             crate::i18n::tr_args("无法打开窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
         ),
     }
@@ -330,7 +330,7 @@ fn open_quake_window(
             });
         }
         Err(error) => eprintln!(
-            "gpui-term: {}",
+            "gpterm: {}",
             crate::i18n::tr_args("无法打开雷神窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
         ),
     }
@@ -347,7 +347,7 @@ fn main() {
     // QCommandLineParser 的 usage 行使用 argv[0]（原版 showHelp 同）。
     let program = raw_args
         .next()
-        .unwrap_or_else(|| "gpui-term".to_string());
+        .unwrap_or_else(|| "gpterm".to_string());
     let launch_args = single_instance::normalize_launch_args(raw_args.collect::<Vec<_>>());
     let cli = cli::parse_from(launch_args.clone());
     // 原版 `optWindowState` 的非法值检查发生在 parser.process 之前：
@@ -360,7 +360,7 @@ fn main() {
     }
     // parser.process：解析错误优先于 version/help（stderr + 退出 1）。
     if let Some(error) = cli.error.as_deref() {
-        eprintln!("gpui-term: {error}");
+        eprintln!("gpterm: {error}");
         std::process::exit(1);
     }
     // 原版 process 先处理 version，再处理 help/help-all。
@@ -400,7 +400,7 @@ fn main() {
             // 原版 session bus 不可用时 registerService 同样失败，走“已有实例”
             // 分支：尝试转发后退出，不在此进程开窗。
             eprintln!(
-                "gpui-term: {}",
+                "gpterm: {}",
                 crate::i18n::tr_args("session bus 不可用: {}", &[std::borrow::Cow::Owned(error.to_string())])
             );
             let _ = single_instance::forward(&launch_args);

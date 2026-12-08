@@ -1,4 +1,4 @@
-# AGENTS.md — gpui-term 工作区约定
+# AGENTS.md — gpterm 工作区约定
 
 本文件面向在本仓库工作的 AI/人类贡献者，是 `.zcode/AGENTS.md` 等全局规范在本项目的补充。
 全局规范（License 年份、调试产物放 `~/tmp/`、commit trailer）继续生效。
@@ -6,8 +6,8 @@
 ## 项目定位
 
 - 用 Rust 在 GPUI Kit + `dtk-gpui` 上 1:1 复刻 Deepin Terminal 6.5.22；旧同名包曾到 6.6.0，
-  改名后的独立包 `gpui-term` 从 0.1.0 起。
-- 对外身份是独立应用 `gpui-term`（短命令 `gterm`），DConfig 应用 id `org.velaos.term`；
+  改名后的独立包 `gpterm` 从 0.1.0 起。
+- 对外身份是独立应用 `gpterm`，DConfig 应用 id `org.velaos.term`；
   不得再占用原版 `deepin-terminal` 的包名、`/usr/bin` 文件名、desktop/图标名或 D-Bus 名。
 - 功能基线只有一份：`~/work/repo/deepin-terminal` tag `6.5.22`（commit `625d610e`）。
   系统 `/usr/bin/deepin-terminal` 是 6.5.40，**不得**拿它的行为当基线。
@@ -32,7 +32,7 @@ scripts/check.sh                     # M1 之后建立的本地门禁
 2. `debian/changelog` → 首行包版本
 3. `src/app.rs` → “关于”对话框的版本字符串
 
-改版本后同步 `Cargo.lock`（`cargo update -p gpui-term` 或等价方式），并保证
+改版本后同步 `Cargo.lock`（`cargo update -p gpterm` 或等价方式），并保证
 `cargo build --offline --locked` 通过。
 
 ## 配置与数据兼容
@@ -41,8 +41,8 @@ scripts/check.sh                     # M1 之后建立的本地门禁
   - `config.conf`：DSettings 段格式（`[basic.interface.theme]` + `value=`），同时兼容斜杠段；
   - `server-config.conf`：原版 INI 分组（`user@host@port`），不是 TOML；
   - `command-config.conf`、`customTheme.colorscheme`、`wininfo-config.conf` 同理。
-- 应用已改名 `gpui-term`，但配置目录仍故意沿用原版
-  `~/.config/deepin/deepin-terminal/`，以保证与原版双向兼容；不要改成 `gpui-term` 目录。
+- 应用已改名 `gpterm`，但配置目录仍故意沿用原版
+  `~/.config/deepin/deepin-terminal/`，以保证与原版双向兼容；不要改成 `gpterm` 目录。
 - 已知历史坑：当前 `ConfigStore` 只识别斜杠段；`server-config.conf` 曾被写成 TOML；
   自定义主题曾读 `custom-theme.conf`。修这些时补往返测试（fixtures 放 `tests/fixtures/`）。
 
@@ -56,7 +56,7 @@ scripts/check.sh                     # M1 之后建立的本地门禁
 ## 入库范围
 
 - 入库：`src/`、`assets/`、`debian/` 源文件、`docs/`、`scripts/`、`.relay/` 计划与交接文档。
-- 不入库：`target/`、`debian/gpui-term/`、`debian/.debhelper/`、debhelper 中间文件、
+- 不入库：`target/`、`debian/gpterm/`、`debian/.debhelper/`、debhelper 中间文件、
   `*.deb`、`.relay/work/`、`.relay/heartbeat`、`.relay/chain.lock`。
 - 提交信息按全局规范写连续 trailer 块，`Log:` 必填；提交前用
   `git log -1 --format=%B | git interpret-trailers --parse` 自检。

@@ -45,9 +45,9 @@ fn rasterize_svg_cached(
         .clone()
 }
 
-/// The application logo (`assets/icons/logo/gpui-term.svg`).
+/// The application logo (`assets/icons/logo/gpterm.svg`).
 pub fn app_icon(size: f32, window: &mut Window, _cx: &mut App) -> AnyElement {
-    const LOGO: &[u8] = include_bytes!("../assets/icons/logo/gpui-term.svg");
+    const LOGO: &[u8] = include_bytes!("../assets/icons/logo/gpterm.svg");
     match rasterize_svg_cached(LOGO, size, window, 1) {
         Some(image) => img(image).w(px(size)).h(px(size)).into_any_element(),
         None => gpui_kit::div().w(px(size)).h(px(size)).into_any_element(),

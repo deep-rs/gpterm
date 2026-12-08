@@ -27,22 +27,23 @@ about_version=$(sed -n 's/.*\.version("\([^"]*\)").*/\1/p' src/app.rs | head -1)
 echo "    $cargo_version"
 
 echo "==> 桌面集成（.desktop / 图标 / 运行时依赖）"
-desktop=debian/gpui-term.desktop
+desktop=debian/gpterm.desktop
 [ -f "$desktop" ] || fail "缺少 $desktop"
-grep -qx 'Exec=gpui-term %u' "$desktop" || fail "desktop Exec 不是 gpui-term %u"
-grep -qx 'TryExec=gpui-term' "$desktop" || fail "desktop 缺少 TryExec"
-grep -qx 'Icon=gpui-term' "$desktop" || fail "desktop 缺少 Icon"
+grep -qx 'Exec=gpterm %u' "$desktop" || fail "desktop Exec 不是 gpterm %u"
+grep -qx 'TryExec=gpterm' "$desktop" || fail "desktop 缺少 TryExec"
+grep -qx 'Icon=gpterm' "$desktop" || fail "desktop 缺少 Icon"
 grep -qx 'MimeType=x-scheme-handler/dsg-terminal-exec' "$desktop" ||
     fail "desktop 缺少 dsg-terminal-exec 协议注册"
 grep -qx 'Actions=new-window;quake-mode;' "$desktop" || fail "desktop 缺少 new-window/quake-mode Actions"
-grep -qx 'Exec=gpui-term --quake-mode' "$desktop" || fail "quake-mode Action 命令不匹配"
-[ -f assets/icons/logo/gpui-term.svg ] || fail "缺少 scalable 应用图标"
-grep -q 'usr/share/applications/gpui-term.desktop' debian/rules ||
+grep -qx 'Exec=gpterm --quake-mode' "$desktop" || fail "quake-mode Action 命令不匹配"
+[ -f assets/icons/logo/gpterm.svg ] || fail "缺少 scalable 应用图标"
+grep -q 'usr/share/applications/gpterm.desktop' debian/rules ||
     fail "debian/rules 未安装 desktop 文件"
-grep -q 'usr/share/icons/hicolor/scalable/apps/gpui-term.svg' debian/rules ||
+grep -q 'usr/share/icons/hicolor/scalable/apps/gpterm.svg' debian/rules ||
     fail "debian/rules 未安装应用图标"
-grep -q 'ln -sf gpui-term debian/gpui-term/usr/bin/gterm' debian/rules ||
-    fail "debian/rules 未安装 gterm 别名"
+if grep -q 'gterm' debian/rules; then
+    fail "名称已统一为 gpterm，不应再安装 gterm 别名"
+fi
 grep -q 'usr/share/dsg/configs/org.velaos.term/org.velaos.term.json' debian/rules ||
     fail "debian/rules 未把 DConfig 元数据装到标准路径"
 if grep -Eq '^[[:space:]]*install.*deepin-debug-config' debian/rules; then
@@ -51,7 +52,7 @@ fi
 grep -Eq '^Depends:.*expect, zssh' debian/control || fail "debian/control 缺少 expect/zssh 运行时依赖"
 
 echo "==> 入库检查（构建产物不应被 git 跟踪）"
-if git ls-files 2>/dev/null | grep -Eq '^(target/|debian/gpui-term/|debian/\.debhelper/)'; then
+if git ls-files 2>/dev/null | grep -Eq '^(target/|debian/gpterm/|debian/\.debhelper/)'; then
     fail "检测到构建产物被 git 跟踪（target/ 或 debian 安装树）"
 fi
 

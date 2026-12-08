@@ -592,7 +592,7 @@ fn dde_config(args: &[&str]) -> Option<String> {
 }
 
 /// 终端的 DConfig 应用 id。原版是 `org.deepin.terminal`（`DSGApplication::id()`
-/// 由应用管理器给出，不是二进制名）；本项目改名 gpui-term 后用
+/// 由应用管理器给出，不是二进制名）；本项目改名 gpterm 后用
 /// `org.velaos.term`，避免与原版共用同一份 DTK 偏好设置。
 const APP_ID: &str = "org.velaos.term";
 const DTK_PREFERENCE: &str = "org.deepin.dtk.preference";
