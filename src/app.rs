@@ -6758,7 +6758,7 @@ impl MainWindow {
                     .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
                     .product_name(crate::t!("gpterm"))
-                    .version("0.2.0")
+                    .version("0.2.1")
                     .description(crate::t!(
                         "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，\
                          兼容深度终端 6.5.22 的配置、交互与外观。"

@@ -1,3 +1,21 @@
+gpterm (0.2.1) unstable; urgency=medium
+
+  * Pin the herdr tab at position 0 (next to the application icon), use
+    the official herdr icon and install it under /usr/share/icons for
+    DTK icon lookup.
+  * Add the Integrations group to the settings navigation and restyle
+    the settings dialog to dtkwidget metrics: T4/T5 titles, tighter
+    rows, per-row rounded cards and a solid navigation highlight.
+  * Restore the arrow pointer inside dialogs while keeping the I-beam
+    over terminal text.
+  * Paint box-drawing characters as vector segments so TUI borders are
+    continuous, and resolve the full xterm 256-color palette.
+  * Vendor the patched gpui-pre-wgpu renderer through [patch.crates-io]:
+    recover from depth-attachment allocation failures, skip transient
+    attachments on NVIDIA, and lower the swapchain frame latency to 1.
+
+ -- GP Term contributors <maintainer@example.com>  Fri, 11 Dec 2026 11:40:44 +0800
+
 gpterm (0.2.0) unstable; urgency=medium
 
   * Add an optional herdr integration: a statically linked
