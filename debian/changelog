@@ -1,3 +1,19 @@
+gpterm (0.2.0) unstable; urgency=medium
+
+  * Add an optional herdr integration: a statically linked
+    gpterm-herdr-plugin library opens a dedicated, unclosable herdr tab,
+    restarts the TUI with backoff when it exits, and downloads herdr from
+    upstream GitHub releases when it is not installed.
+  * Persist integration settings in ~/.config/gpterm/integrations.json
+    (never in the original deepin-terminal config.conf); default off.
+  * Add an Integrations section to the settings dialog with a live
+    enable switch and status.
+  * Keep plugin-owned tabs out of every close path (tab close button,
+    context menu, close-other-tabs, drag-out, child exit).
+  * Hide the tab close button for plugin tabs (dtk-gpui TabItem::closable).
+
+ -- GP Term contributors <maintainer@example.com>  Tue, 09 Dec 2026 16:00:00 +0800
+
 gpterm (0.1.0) unstable; urgency=medium
 
   * Unify the application name on gpterm: package, binary, desktop entry,

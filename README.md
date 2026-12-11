@@ -12,7 +12,8 @@ DConfig 应用 id：`org.velaos.term`。用户配置仍沿用原版
 
 - 功能基线：`~/work/repo/deepin-terminal` tag **6.5.22**（commit `625d610e`）。
   不追平系统已装的 6.5.40，不新增 6.5.22 之外的功能。
-- 应用版本：改名后的独立包从 **0.1.0** 起（旧同名包曾到 6.6.0）。版本号在三处维护，改动时必须同步：
+- 应用版本：改名后的独立包从 **0.1.0** 起（旧同名包曾到 6.6.0），当前 **0.2.0**
+  （新增 herdr 集成）。版本号在三处维护，改动时必须同步：
   - `Cargo.toml` 的 `[package] version`
   - `debian/changelog` 首行
   - `src/app.rs` 中“关于”对话框的版本字符串
@@ -26,9 +27,18 @@ M1–M7 已完成，M8 打包/回归/收尾中（2026-12）：
 - 原版用户配置（`config.conf`、`server-config.conf`、`command-config.conf`、
   `customTheme.colorscheme`、`wininfo-config.conf`）双向兼容，有 fixtures 往返测试；
 - 中英文 UI/CLI（`LANG`/`LANGUAGE` 中文或英文，默认中文）；
+- 可选 herdr 集成（0.2.0）：静态链接的 `crates/herdr-plugin`，设置开关启用后
+  追加一个不可关闭的 herdr 标签，详见 [docs/herdr-integration.md](docs/herdr-integration.md)；
 - 0.1.0 deb 已构建并冒烟（`../gpterm_0.1.0_amd64.deb`）。
 
 功能对照、证据与已知差异见 [docs/parity.md](docs/parity.md)。
+
+## herdr 集成（可选，默认关闭）
+
+设置 → 集成 → Herdr 勾选后，窗口末尾会出现一个**不可关闭**的 herdr 标签
+（运行 herdr TUI，连接 herdr 的常驻 server）；herdr 未安装时自动从上游
+Release 下载并校验。配置存于 `~/.config/gpterm/integrations.json`，
+不写入原版配置。行为、架构与限制见 [docs/herdr-integration.md](docs/herdr-integration.md)。
 
 ## 依赖
 
@@ -48,7 +58,7 @@ cargo run --offline --locked
 # 测试
 cargo test --offline --locked
 
-# 生成 deb（0.1.0）
+# 生成 deb（0.2.0）
 dpkg-buildpackage -b -uc -us
 ```
 
@@ -62,7 +72,7 @@ dpkg-buildpackage -b -uc -us
 ```bash
 sudo apt remove deepin-terminal      # 如需保留原版终端，之后再 apt install deepin-terminal
 # 本地产物在用户家目录，apt 的 _apt 用户无权访问，会报权限错误：必须用 dpkg
-sudo dpkg -i ./gpterm_0.1.0_amd64.deb
+sudo dpkg -i ./gpterm_0.2.0_amd64.deb
 sudo apt -f install                  # 仅在提示缺少依赖时执行
 ```
 

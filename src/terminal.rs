@@ -21,11 +21,11 @@ use dtk_gpui::theme::ActiveDtkTheme as _;
 use encoding_rs::{Decoder, Encoding, UTF_8};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, Font, InteractiveElement, IntoElement,
-    Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, ShapedLine, Styled, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window, canvas, deferred, div, fill, font, hsla, px, size,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font,
+    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, ShapedLine, Styled, Task, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, canvas, deferred, div, fill, font, hsla, px, size,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use regex::Regex;
@@ -60,6 +60,8 @@ pub enum TerminalAction {
     NewTab,
     NewTerminal { vertical: bool },
     ClosePane,
+    /// 插件标签的 TUI 已退出：按键重启而不是关闭（标签不可关闭）。
+    RestartPane,
     CloseOtherPanes,
     /// 由 M4 的分屏点击/焦点路径构造。
     #[allow(dead_code)]
@@ -111,6 +113,8 @@ pub struct LaunchOptions {
     /// 原版 `-C/--run-script`：shell 启动后送入的脚本内容。
     pub script: Option<String>,
     pub exit_policy: ExitPolicy,
+    /// 插件标签：keep-open 提示出现后，按任意键重启而不是关闭。
+    pub restart_on_exit: bool,
     /// 由远程管理面板发起的会话（原版 `setIsConnectRemote(true)`）：
     /// 决定右键菜单是否提供上传/下载入口。
     pub remote: bool,
@@ -841,6 +845,87 @@ fn hsla_from(rgba_value: [u8; 4]) -> gpui_kit::Hsla {
     .into()
 }
 
+// ---------------------------------------------------------------------------
+// 盒绘字符矢量补画
+// ---------------------------------------------------------------------------
+
+/// 一行里需要用矢量补画的盒绘单元格。
+struct BoxCell {
+    /// 视口列号（0 起）。
+    column: usize,
+    /// 需要画出的半段方向位掩码，见 [`box_segments`]。
+    segments: u8,
+    color: gpui_kit::Hsla,
+}
+
+const BOX_UP: u8 = 1;
+const BOX_DOWN: u8 = 2;
+const BOX_LEFT: u8 = 4;
+const BOX_RIGHT: u8 = 8;
+
+/// 轻线盒绘字符 → 四个半段方向。
+///
+/// 字体里的盒绘字形常留侧边距，连续边框会在单元格之间露缝；TUI（herdr、
+/// vim 等）的边框看起来就是虚线。这里只负责识别，绘制时按方向补满整格。
+/// 粗线/双线等未收录的字符仍按普通文字渲染。
+fn box_segments(ch: char) -> Option<u8> {
+    Some(match ch {
+        '─' => BOX_LEFT | BOX_RIGHT,
+        '│' => BOX_UP | BOX_DOWN,
+        '┌' | '╭' => BOX_DOWN | BOX_RIGHT,
+        '┐' | '╮' => BOX_DOWN | BOX_LEFT,
+        '└' | '╰' => BOX_UP | BOX_RIGHT,
+        '┘' | '╯' => BOX_UP | BOX_LEFT,
+        '├' => BOX_UP | BOX_DOWN | BOX_RIGHT,
+        '┤' => BOX_UP | BOX_DOWN | BOX_LEFT,
+        '┬' => BOX_DOWN | BOX_LEFT | BOX_RIGHT,
+        '┴' => BOX_UP | BOX_LEFT | BOX_RIGHT,
+        '┼' => BOX_UP | BOX_DOWN | BOX_LEFT | BOX_RIGHT,
+        _ => return None,
+    })
+}
+
+/// 在一个单元格里按半段方向补画 1px 实线（覆盖字体原本带缝的字形）。
+fn paint_box_segments(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    cell: (f32, f32),
+    segments: u8,
+    color: gpui_kit::Hsla,
+) {
+    let (width, height) = cell;
+    let center_x = (width * 0.5).round();
+    let center_y = (height * 0.5).round();
+    let mut rects = Vec::with_capacity(4);
+    if segments & BOX_UP != 0 {
+        rects.push(Bounds {
+            origin: Point::new(origin.x + px(center_x), origin.y),
+            size: size(px(1.), px(center_y)),
+        });
+    }
+    if segments & BOX_DOWN != 0 {
+        rects.push(Bounds {
+            origin: Point::new(origin.x + px(center_x), origin.y + px(center_y)),
+            size: size(px(1.), px(height - center_y)),
+        });
+    }
+    if segments & BOX_LEFT != 0 {
+        rects.push(Bounds {
+            origin: Point::new(origin.x, origin.y + px(center_y)),
+            size: size(px(center_x), px(1.)),
+        });
+    }
+    if segments & BOX_RIGHT != 0 {
+        rects.push(Bounds {
+            origin: Point::new(origin.x + px(center_x), origin.y + px(center_y)),
+            size: size(px(width - center_x), px(1.)),
+        });
+    }
+    for rect in rects {
+        window.paint_quad(fill(rect, color));
+    }
+}
+
 /// 编码名 → `encoding_rs` 编码。`Utils::encodeList()` 里有几个 Qt 名称
 /// 与 WHATWG 标签不同，这里做别名归一；真正不支持的（IBM864/IBM855 等）
 /// 返回 `None`，编码面板按“系统可用列表”过滤。
@@ -925,9 +1010,11 @@ pub struct Terminal {
     exit_code: Option<i32>,
     /// 退出处理只执行一次（`process`/EOF/写失败都可能先看到退出）。
     exit_notified: bool,
-    /// keep-open 下进程已退出，按任意键关闭本终端。
+    /// keep-open 下进程已退出，按任意键关闭本终端（插件标签则重启）。
     waiting_close: bool,
     exit_policy: ExitPolicy,
+    /// 插件标签：等待关闭态下按键重启而不是关闭。
+    restart_on_exit: bool,
     exit_handler: Option<ExitHandler>,
 
     pub settings: Settings,
@@ -1037,6 +1124,7 @@ impl Terminal {
             title,
             script,
             exit_policy,
+            restart_on_exit,
             remote,
         } = launch;
         let cols = cols.max(2);
@@ -1142,6 +1230,7 @@ impl Terminal {
             exit_notified: false,
             waiting_close: false,
             exit_policy,
+            restart_on_exit,
             exit_handler: None,
             settings: settings.clone(),
             scheme: scheme.clone(),
@@ -2136,9 +2225,14 @@ impl Terminal {
         }
 
         if self.waiting_close {
-            // keep-open 下进程已退出：任意键关闭本终端（原版 keyPressedSignal →
-            // Session::finished → onTermClosed）。
-            self.action(TerminalAction::ClosePane, window, cx);
+            // keep-open 下进程已退出：普通标签任意键关闭（原版 keyPressedSignal →
+            // Session::finished → onTermClosed）；插件标签改为重启（不可关闭）。
+            let action = if self.restart_on_exit {
+                TerminalAction::RestartPane
+            } else {
+                TerminalAction::ClosePane
+            };
+            self.action(action, window, cx);
             return;
         }
 
@@ -2390,7 +2484,9 @@ impl Terminal {
                 if (i as usize) < self.scheme.colors.len() {
                     self.scheme.colors[i as usize]
                 } else {
-                    self.scheme.foreground
+                    // 16..=255 是标准 xterm 色立方/灰阶；herdr、256 色
+                    // LS_COLORS 等大量程序依赖它，不能退回前景色。
+                    crate::theme::indexed_color(i)
                 }
             }
             Color::Named(named) => match named {
@@ -2425,7 +2521,7 @@ impl Terminal {
         window: &mut Window,
         selection: &[(usize, usize, usize)],
         selection_colors: (crate::theme::Rgb, crate::theme::Rgb),
-    ) -> Vec<ShapedLine> {
+    ) -> (Vec<ShapedLine>, Vec<Vec<BoxCell>>) {
         let content = self.term.renderable_content();
         let offset = self.term.grid().display_offset();
         let mut rows: Vec<Vec<alacritty_terminal::grid::Indexed<&Cell>>> =
@@ -2448,6 +2544,7 @@ impl Terminal {
             .map(|(row, cells)| {
                 let mut text = String::new();
                 let mut runs: Vec<TextRun> = Vec::new();
+                let mut boxes: Vec<BoxCell> = Vec::new();
                 let mut current: Option<(StyleKey, usize)> = None;
                 let bg_default = rgba(self.scheme.background);
                 let fg_default = rgba(self.scheme.foreground);
@@ -2525,6 +2622,16 @@ impl Terminal {
                     } else {
                         Some(bg_bytes)
                     };
+                    // 盒绘字符记下来，稍后用矢量线覆盖字体自带的有缝字形。
+                    if !cell.flags.contains(Flags::HIDDEN)
+                        && let Some(segments) = box_segments(cell.c)
+                    {
+                        boxes.push(BoxCell {
+                            column,
+                            segments,
+                            color: hsla_from(fg_bytes),
+                        });
+                    }
                     let style = StyleKey {
                         fg: fg_bytes,
                         bg,
@@ -2582,14 +2689,17 @@ impl Terminal {
                 // `force_width` 语义是**单个字符**的步进宽度（GPUI 内部按
                 // `glyph_pos * force_width` 对齐），不是整行宽度；传整行宽会
                 // 让超过半行宽的文字被错误地“跳”到屏幕外（路径末尾丢失）。
-                window.text_system().shape_line(
+                let shaped = window.text_system().shape_line(
                     SharedString::from(text),
                     font_size,
                     &runs,
                     Some(px(self.cell_width)),
-                )
+                );
+                (shaped, boxes)
             })
-            .collect()
+            .collect::<Vec<(ShapedLine, Vec<BoxCell>)>>()
+            .into_iter()
+            .unzip()
     }
 
     /// 选区按视口行展开为 `(行, 起始列, 结束列[不含])`。
@@ -2994,7 +3104,8 @@ impl Render for Terminal {
             dtk_rgb(palette.highlight()),
         );
         let selection = self.selection_rows();
-        let rows = self.build_rows(face, font_px, window, &selection, selection_colors);
+        let (rows, box_rows) =
+            self.build_rows(face, font_px, window, &selection, selection_colors);
         let search = self.search_ranges();
         // 原版仅在窗口特效开启时应用不透明度：`setTermOpacity` 在没有
         // `hasBlurWindow()` 的环境里强制 1.0（termwidget.cpp:1153-1166）。
@@ -3150,6 +3261,21 @@ impl Render for Terminal {
                     );
                     let _ = line.paint(origin, line_height_px, TextAlign::Left, None, window, cx);
                 }
+                // 盒绘字符补画在文字之上：字体字形不跨满单元格时，
+                // herdr/vim 的边框会断成一截一截，矢量线把半段补齐。
+                for (row, cells) in box_rows.iter().enumerate() {
+                    let y = bounds.origin.y + px(row_height * row as f32);
+                    for cell in cells {
+                        let x = bounds.origin.x + px(cell.column as f32 * cell_width);
+                        paint_box_segments(
+                            window,
+                            Point::new(x, y),
+                            (cell_width, line_height_px.as_f32()),
+                            cell.segments,
+                            cell.color,
+                        );
+                    }
+                }
             },
         )
         .flex_1()
@@ -3228,6 +3354,8 @@ impl Render for Terminal {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
+                    // 终端根节点是 I 型指针，菜单恢复普通箭头。
+                    .cursor(CursorStyle::Arrow)
                     // 菜单内部自己处理点击；不能冒泡到终端根节点的选区/按键处理。
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -3318,8 +3446,9 @@ impl Render for Terminal {
                         MouseButton::Right => 2,
                         _ => 0,
                     };
-                    // Shift 在原版里临时屏蔽鼠标上报（用于本地选词）。
-                    if !event.modifiers.shift {
+                    // Shift 在原版里临时屏蔽鼠标上报（用于本地选词）；
+                    // 选区拖拽开始后也不再上报，避免程序收到无配对的移动事件。
+                    if !event.modifiers.shift && !this.selecting {
                         this.mouse_report(event.position, btn, true, mods);
                     }
                 }
@@ -3338,7 +3467,11 @@ impl Render for Terminal {
                     alt: event.modifiers.alt,
                     meta: event.modifiers.platform,
                 };
-                this.mouse_report(event.position, 0, false, mods);
+                // 选区拖拽（Shift 强制本地选词）没有向程序发过 press，
+                // 也就不能发孤立的 release。
+                if !this.selecting {
+                    this.mouse_report(event.position, 0, false, mods);
+                }
                 if this.selecting {
                     this.selecting = false;
                     if this.settings.auto_copy_selection {
@@ -3400,6 +3533,9 @@ impl Render for Terminal {
                 }
                 cx.notify();
             }))
+            // 终端文本区的鼠标指针是文本输入形（I 型）；herdr 等 TUI 打开鼠标
+            // 上报时也不改变，程序想改指针只能靠 OSC 22（原版同样不支持）。
+            .cursor(CursorStyle::IBeam)
     }
 }
 
@@ -4182,5 +4318,27 @@ mod encoding_tests {
         assert_eq!(names.first(), Some(&"UTF-8"));
         assert!(names.contains(&"GBK"));
         assert!(!names.contains(&"IBM864"));
+    }
+}
+
+#[cfg(test)]
+mod box_drawing_tests {
+    use super::*;
+
+    #[test]
+    fn box_segments_cover_herdr_border_chars() {
+        assert_eq!(box_segments('─'), Some(BOX_LEFT | BOX_RIGHT));
+        assert_eq!(box_segments('│'), Some(BOX_UP | BOX_DOWN));
+        assert_eq!(box_segments('┌'), Some(BOX_DOWN | BOX_RIGHT));
+        assert_eq!(box_segments('┐'), Some(BOX_DOWN | BOX_LEFT));
+        assert_eq!(box_segments('└'), Some(BOX_UP | BOX_RIGHT));
+        assert_eq!(box_segments('┘'), Some(BOX_UP | BOX_LEFT));
+        assert_eq!(
+            box_segments('┼'),
+            Some(BOX_UP | BOX_DOWN | BOX_LEFT | BOX_RIGHT)
+        );
+        // 非盒绘字符与未收录的粗线仍按普通文字渲染。
+        assert_eq!(box_segments('a'), None);
+        assert_eq!(box_segments('━'), None);
     }
 }

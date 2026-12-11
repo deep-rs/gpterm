@@ -25,13 +25,24 @@ pub const HEADER_HEIGHT: f32 = 40.0;
 /// 内容区左右边距（rightFrame 10 + contentFrame 右 10）。
 pub const CONTENT_MARGIN: f32 = 10.0;
 /// 顶级分组标题（ContentTitle T4 Medium）行高。
-pub const TITLE_L1_HEIGHT: f32 = 40.0;
+pub const TITLE_L1_HEIGHT: f32 = 32.0;
 /// 子分组标题（T5 Medium）行高。
-pub const TITLE_L2_HEIGHT: f32 = 28.0;
-/// 一行设置项的高度（控件 24 + 上下各 6 + 余量）。
-pub const ROW_HEIGHT: f32 = 40.0;
-/// 分组之间的留白（content.cpp 每组末尾有 20px spacer，这里取紧凑值）。
-pub const GROUP_GAP: f32 = 8.0;
+pub const TITLE_L2_HEIGHT: f32 = 24.0;
+/// 标题与下一区块之间的间距（content.cpp `contentLayout->setSpacing(10)`）。
+pub const BLOCK_GAP: f32 = 10.0;
+/// 一行设置项的高度（控件 36 + 上下各 1）。
+pub const ROW_HEIGHT: f32 = 38.0;
+
+/// 顶级分组标题字号：dtkwidget `DFontSizeManager::T4`，应用字体 16px 时为 22。
+pub const TITLE_L1_FONT_SIZE: f32 = 22.0;
+/// 子分组标题字号：`T5`，应用字体 16px 时为 18。
+pub const TITLE_L2_FONT_SIZE: f32 = 18.0;
+/// 侧栏一级条目字号（navigationdelegate.cpp 绑定 `T4`）。
+pub const NAV_L1_FONT_SIZE: f32 = 22.0;
+/// 侧栏二级条目字号（沿用系统字体 `T6`）。
+pub const NAV_L2_FONT_SIZE: f32 = 16.0;
+/// 分组之间的留白（content.cpp 每组末尾 20px spacer + 10px 布局间距）。
+pub const GROUP_GAP: f32 = 30.0;
 /// 底部“恢复默认”区块高度（30px 上边距 + 按钮）。
 pub const RESET_HEIGHT: f32 = 64.0;
 /// 底部按钮宽度上限（content.cpp `setMaximumWidth(300)`）。
@@ -411,7 +422,7 @@ pub fn layout(visible: Visibility) -> Layout {
             level: 1,
             offset: group_offset,
         });
-        y += TITLE_L1_HEIGHT;
+        y += TITLE_L1_HEIGHT + BLOCK_GAP;
         let mut subgroups = Vec::new();
         for subgroup in group.subgroups {
             nav.push(NavEntry {
@@ -420,7 +431,7 @@ pub fn layout(visible: Visibility) -> Layout {
                 level: 2,
                 offset: y,
             });
-            y += TITLE_L2_HEIGHT;
+            y += TITLE_L2_HEIGHT + BLOCK_GAP;
             let rows: Vec<&'static Row> = subgroup
                 .rows
                 .iter()
@@ -429,7 +440,7 @@ pub fn layout(visible: Visibility) -> Layout {
             y += rows.len() as f32 * ROW_HEIGHT;
             subgroups.push(SubgroupLayout {
                 subgroup,
-                height: TITLE_L2_HEIGHT + rows.len() as f32 * ROW_HEIGHT,
+                height: TITLE_L2_HEIGHT + BLOCK_GAP + rows.len() as f32 * ROW_HEIGHT,
                 rows,
             });
         }
@@ -450,13 +461,20 @@ pub fn layout(visible: Visibility) -> Layout {
 }
 
 /// 侧栏当前高亮项：按内容滚动偏移落在哪个分组标题之前判断。
-pub fn nav_index_for_offset(layout: &Layout, offset: f32) -> usize {
+/// `view_height` 用于原版“滚到底时高亮最后一个标题”的行为
+/// （content.cpp：视口覆盖末尾标题时直接选它）。
+pub fn nav_index_for_offset(nav: &[NavEntry], offset: f32, view_height: f32) -> usize {
     let mut current = 0;
-    for (index, entry) in layout.nav.iter().enumerate() {
+    for (index, entry) in nav.iter().enumerate() {
         if entry.offset <= offset + 1.0 {
             current = index;
         } else {
             break;
+        }
+    }
+    if let Some(last) = nav.last() {
+        if offset + view_height >= last.offset + 1.0 {
+            current = nav.len() - 1;
         }
     }
     current
@@ -494,6 +512,76 @@ pub fn all_option_keys() -> Vec<&'static str> {
         }
     }
     keys
+}
+
+// ---------------------------------------------------------------------------
+// 「集成」动态分组（gpterm 扩展，不属于原版 DSettings）
+// ---------------------------------------------------------------------------
+
+/// 「集成」分组标题（侧栏与内容区共用）。
+pub const INTEGRATION_GROUP_LABEL: &str = "集成";
+/// 集成子分组标题。
+pub const INTEGRATION_SUBGROUP_LABEL: &str = "Herdr";
+
+/// 侧栏导航 = 原版分组 + 追加在内容末尾的「集成」大项。
+///
+/// 集成组渲染在原版分组之后、「恢复默认」之前，所以它的偏移是
+/// [`Layout::total_height`] 去掉底部按钮区。
+pub fn nav_entries(layout: &Layout) -> Vec<NavEntry> {
+    let mut nav = layout.nav.clone();
+    nav.push(NavEntry {
+        key: "integration",
+        label: INTEGRATION_GROUP_LABEL,
+        level: 1,
+        offset: layout.total_height - RESET_HEIGHT,
+    });
+    nav
+}
+
+/// 集成页一行的类型。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntegrationRowKind {
+    /// 开关（复选框）。
+    Toggle,
+    /// 只读状态。
+    Status,
+}
+
+/// 集成页的一行（内容随运行状态变化，故不是 `&'static Row`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntegrationRow {
+    pub kind: IntegrationRowKind,
+    pub label: String,
+    pub detail: String,
+    pub checked: bool,
+}
+
+/// 集成页行模型：启用开关 + 当前状态。
+pub fn integration_rows(enabled: bool, status: &str) -> Vec<IntegrationRow> {
+    vec![
+        IntegrationRow {
+            kind: IntegrationRowKind::Toggle,
+            label: "启用 Herdr 集成".to_string(),
+            detail: "终端启动时在独立标签中打开 herdr".to_string(),
+            checked: enabled,
+        },
+        IntegrationRow {
+            kind: IntegrationRowKind::Status,
+            label: "状态".to_string(),
+            detail: status.to_string(),
+            checked: false,
+        },
+    ]
+}
+
+/// 集成分组高度：顶级标题 + 子分组标题 + 行 + 组间距（与 [`layout`] 同一口径）。
+pub fn integration_group_height(rows: usize) -> f32 {
+    TITLE_L1_HEIGHT
+        + BLOCK_GAP
+        + TITLE_L2_HEIGHT
+        + BLOCK_GAP
+        + rows as f32 * ROW_HEIGHT
+        + GROUP_GAP
 }
 
 #[cfg(test)]
@@ -623,19 +711,67 @@ mod tests {
             composite: true,
             debuginfod_urls: true,
         });
-        assert_eq!(nav_index_for_offset(&layout, 0.0), 0);
-        let tab = layout
-            .nav
+        let nav = layout.nav.as_slice();
+        assert_eq!(nav_index_for_offset(nav, 0.0, 0.0), 0);
+        let tab = nav
             .iter()
             .position(|entry| entry.key == "shortcuts.tab")
             .unwrap();
+        assert_eq!(nav_index_for_offset(nav, nav[tab].offset + 1.0, 0.0), tab);
         assert_eq!(
-            nav_index_for_offset(&layout, layout.nav[tab].offset + 1.0),
-            tab
+            nav_index_for_offset(nav, f32::MAX, 0.0),
+            nav.len() - 1
+        );
+    }
+
+    #[test]
+    fn settings_ui_nav_includes_integration_at_content_end() {
+        let layout = layout(Visibility {
+            composite: true,
+            debuginfod_urls: true,
+        });
+        let nav = nav_entries(&layout);
+        let last = nav.last().unwrap();
+        assert_eq!(last.key, "integration");
+        assert_eq!(last.label, INTEGRATION_GROUP_LABEL);
+        assert_eq!(last.level, 1);
+        // 集成组起点 = 所有原版分组之后、恢复默认按钮之前。
+        assert_eq!(last.offset, layout.total_height - RESET_HEIGHT);
+
+        // 内容比视口长得多：滚到底时视口覆盖集成标题，应高亮它。
+        let view_height = 500.0;
+        let content_height =
+            layout.total_height + integration_group_height(2);
+        let max_offset = content_height - view_height;
+        assert!(max_offset < last.offset, "集成标题滚不到顶部");
+        assert_eq!(
+            nav_index_for_offset(&nav, max_offset, view_height),
+            nav.len() - 1
+        );
+    }
+
+    #[test]
+    fn integration_rows_reflect_state() {
+        let rows = integration_rows(false, "未启用");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].kind, IntegrationRowKind::Toggle);
+        assert!(!rows[0].checked);
+        assert_eq!(rows[1].detail, "未启用");
+
+        let rows = integration_rows(true, "运行中");
+        assert!(rows[0].checked);
+        assert_eq!(rows[1].detail, "运行中");
+    }
+
+    #[test]
+    fn integration_group_height_matches_layout_math() {
+        assert_eq!(
+            integration_group_height(0),
+            TITLE_L1_HEIGHT + BLOCK_GAP + TITLE_L2_HEIGHT + BLOCK_GAP + GROUP_GAP
         );
         assert_eq!(
-            nav_index_for_offset(&layout, f32::MAX),
-            layout.nav.len() - 1
+            integration_group_height(2) - integration_group_height(1),
+            ROW_HEIGHT
         );
     }
 }

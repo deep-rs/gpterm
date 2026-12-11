@@ -23,6 +23,10 @@ override_dh_auto_install:
 	# 只安装桌面环境需要的 scalable 应用图标。
 	install -D -m 0644 assets/icons/logo/gpterm.svg \
 		debian/gpterm/usr/share/icons/hicolor/scalable/apps/gpterm.svg
+	# herdr 官方图标（上游 Apache-2.0，集成标签页使用）；hicolor 是
+	# dtk-gpui 图标查找在 /usr/share/icons 下的兜底主题。
+	install -D -m 0644 assets/icons/common/herdr-app.svg \
+		debian/gpterm/usr/share/icons/hicolor/scalable/apps/herdr-app.svg
 	# DConfig 元数据必须放在标准的 /usr/share/dsg/configs/<appid>/ 下，
 	# dde-dconfig 才能发现 appid（原版 CMake 的 /usr/share/dsg/config 是
 	# 旧路径，本机 dde-dconfig list 找不到 org.deepin.terminal 即因此）。

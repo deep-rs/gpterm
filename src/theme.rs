@@ -50,6 +50,29 @@ impl Rgb {
     }
 }
 
+/// xterm 256 色中 16..=255 的标准调色板（与 VTE/QTermWidget 一致）：
+/// 16..232 是 6×6×6 色立方（分量 0/95/135/175/215/255），232..256 是
+/// 8..238 的灰阶（步长 10）。0..16 由主题的 ANSI 配色决定，不走这里。
+pub fn indexed_color(index: u8) -> Rgb {
+    debug_assert!(index >= 16, "0..16 应使用主题配色");
+    match index {
+        16..=231 => {
+            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+            let i = index as usize - 16;
+            Rgb::new(
+                LEVELS[i / 36],
+                LEVELS[(i / 6) % 6],
+                LEVELS[i % 6],
+            )
+        }
+        232..=255 => {
+            let level = 8 + (index as u16 - 232) * 10;
+            Rgb::new(level as u8, level as u8, level as u8)
+        }
+        _ => Rgb::new(0, 0, 0),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ColorScheme {
     pub light_ui: bool,
@@ -763,6 +786,21 @@ mod tests {
         assert!((terminal_background(&scheme, 60).a - 0.6).abs() < 1e-6);
         assert!((terminal_background(&scheme, 0).a - 0.2).abs() < 1e-6);
         assert!((terminal_background(&scheme, 130).a - 1.0).abs() < 1e-6);
+    }
+
+    /// 256 色的标准色立方与灰阶（xterm 公式）。
+    #[test]
+    fn indexed_colors_use_xterm_cube_and_grayscale() {
+        assert_eq!(indexed_color(16), Rgb::new(0, 0, 0));
+        assert_eq!(indexed_color(196), Rgb::new(255, 0, 0));
+        assert_eq!(indexed_color(46), Rgb::new(0, 255, 0));
+        assert_eq!(indexed_color(21), Rgb::new(0, 0, 255));
+        assert_eq!(indexed_color(231), Rgb::new(255, 255, 255));
+        assert_eq!(indexed_color(232), Rgb::new(8, 8, 8));
+        assert_eq!(indexed_color(255), Rgb::new(238, 238, 238));
+        // 灰阶严格递增，且与色立方末端（231=白）不混淆。
+        assert!(indexed_color(233).r > indexed_color(232).r);
+        assert_eq!(indexed_color(244), Rgb::new(128, 128, 128));
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod config;
 mod fonts;
 mod i18n;
 mod icons;
+mod integration;
 mod keys;
 mod plugins;
 mod quake;
@@ -255,7 +256,7 @@ fn open_terminal_window(
     let settings = settings.clone();
     let scheme = scheme.clone();
     match cx.open_window(options, move |window, cx| {
-        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, window, cx))
+        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, initial, window, cx))
     }) {
         Ok(handle) => {
             if !initial {
@@ -314,7 +315,7 @@ fn open_quake_window(
     let settings = settings.clone();
     let scheme = scheme.clone();
     match cx.open_window(options, move |window, cx| {
-        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, window, cx))
+        cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, false, window, cx))
     }) {
         Ok(handle) => {
             cx.global_mut::<quake::QuakeState>().handle = Some(handle.into());

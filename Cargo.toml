@@ -1,6 +1,6 @@
 [package]
 name = "gpterm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Deepin Terminal re-implemented on GPUI Kit + dtk-gpui"
 license = "GPL-3.0-or-later"
@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 gpui-kit = "0.11.0"
 dtk-gpui = { git = "https://github.com/re2zero/dtk-gpui.git", branch = "main" }
+gpterm-herdr-plugin = { path = "crates/herdr-plugin" }
 alacritty_terminal = "0.26.0"
 portable-pty = "0.9.0"
 async-channel = "2.5.0"
@@ -37,3 +38,13 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[workspace]
+members = ["crates/herdr-plugin"]
+resolver = "3"
+
+# 本地临时补丁（不是上游发布物）：gpui-pre-wgpu 在深度附件分配失败后
+# 缓存无效纹理视图，导致窗口永久透明。vendor 内是带“出错后失效重试”的
+# 0.3.14 源码；上游修复后可整段删除并把 vendor/gpui-pre-wgpu 一并移除。
+[patch.crates-io]
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }

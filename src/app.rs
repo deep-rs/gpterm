@@ -6,6 +6,7 @@
 use crate::cli::Cli;
 use crate::config::{CommandConfig, ServerConfig, Settings, WindowState};
 use crate::fonts;
+use crate::integration::{HERDR_PLUGIN_ID, IntegrationSettings, IntegrationStatus};
 use crate::keys;
 use crate::plugins::{self, ItemKind, PanelItem, PanelPage, PluginKind};
 use crate::settings_ui::{self, RowKind};
@@ -37,6 +38,9 @@ use gpui_kit::{
     Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
 };
 use gpui_kit::Focusable;
+use herdr_plugin::download::Fetcher;
+use herdr_plugin::runtime::{RestartDecision, RestartPolicy};
+use herdr_plugin::{AgentSummary, State, format_title};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -573,12 +577,48 @@ impl SplitNode<Entity<Terminal>> {
 struct TabState {
     title: String,
     root: SplitNode<Entity<Terminal>>,
+    /// 插件接管的标签：不可关闭、不可拖出，生命周期归插件。
+    plugin: Option<PluginTab>,
+}
+
+/// 插件标签的元数据。
+struct PluginTab {
+    /// 归属插件 id（当前只有 herdr）。
+    plugin_id: String,
+    /// 原始启动参数（重启时复用）。
+    launch: LaunchOptions,
+    /// 子进程退出后自动重启。
+    restart_on_exit: bool,
+    /// 连续失败计数与停止态。
+    policy: RestartPolicy,
 }
 
 impl TabState {
     fn active_terminal(&self) -> Entity<Terminal> {
         self.root.active_terminal()
     }
+
+    /// 普通标签才可关闭/拖出/被自动收尾。
+    fn is_closable(&self) -> bool {
+        self.plugin.is_none()
+    }
+}
+
+/// 「关闭其他标签页」保留的下标（保持原顺序）：目标标签与全部不可关闭标签。
+/// `closable[i]` 表示第 i 个标签是否可关闭。
+fn close_others_keep(closable: &[bool], keep: usize) -> Vec<usize> {
+    closable
+        .iter()
+        .enumerate()
+        .filter(|(index, closable)| *index == keep || !**closable)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// 插件标签在子进程退出后是否保留：页内还有其他分屏时照常移除该分屏，
+/// 最后一个 pane 退出时不关闭标签/窗口，交给重启策略。
+fn plugin_tab_kept_on_exit(is_plugin: bool, disposition: ExitDisposition) -> bool {
+    is_plugin && disposition != ExitDisposition::RemovePane
 }
 
 /// 设置对话框里的文本输入（原版 QLineEdit 类选项，Enter/关闭对话框时提交）。
@@ -736,6 +776,18 @@ pub struct MainWindow {
     /// 快捷键冲突提示（盖在设置对话框之上，确定后回到设置页）。
     shortcut_conflict: Option<ShortcutConflict>,
     alert_text: String,
+    /// herdr 集成配置（`~/.config/gpterm/integrations.json`）。
+    herdr: IntegrationSettings,
+    /// 设置页展示的集成状态。
+    herdr_status: IntegrationStatus,
+    /// 探测到的 herdr 版本（设置页状态行显示）。
+    herdr_version: Option<String>,
+    /// 状态轮询任务是否在跑（防止重复起任务）。
+    herdr_poll_active: bool,
+    /// herdr 下载任务是否在跑（防止重复下载）。
+    herdr_download_active: bool,
+    /// 最近一次下载/启动失败的原因（设置页状态行展示）。
+    herdr_error: Option<String>,
     _search_subscription: gpui_kit::Subscription,
     _panel_search_subscription: gpui_kit::Subscription,
 }
@@ -745,10 +797,11 @@ impl MainWindow {
         cli: &Cli,
         settings: Settings,
         scheme: ColorScheme,
+        attach_integrations: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_tabs(cli, settings, scheme, Vec::new(), window, cx)
+        Self::new_with_tabs(cli, settings, scheme, Vec::new(), attach_integrations, window, cx)
     }
 
     /// 新建窗口；`initial_tabs` 非空时接管这些标签（标签拖出成新窗口，
@@ -758,6 +811,7 @@ impl MainWindow {
         mut settings: Settings,
         scheme: ColorScheme,
         initial_tabs: Vec<TabState>,
+        attach_integrations: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1139,6 +1193,12 @@ impl MainWindow {
             _settings_subscriptions: settings_subscriptions,
             shortcut_conflict: None,
             alert_text: String::new(),
+            herdr: IntegrationSettings::load(),
+            herdr_status: IntegrationStatus::Disabled,
+            herdr_version: None,
+            herdr_poll_active: false,
+            herdr_download_active: false,
+            herdr_error: None,
             _search_subscription: search_subscription,
             _panel_search_subscription: panel_search_subscription,
         };
@@ -1151,6 +1211,7 @@ impl MainWindow {
             title: None,
             script: cli.script.clone(),
             exit_policy: ExitPolicy::new(cli.keep_open),
+            restart_on_exit: false,
             remote: false,
         };
         if initial_tabs.is_empty() {
@@ -1160,6 +1221,10 @@ impl MainWindow {
             // 原版 `createWindowFromTermPage` 创建窗口后 `show()`：Qt 会把焦点
             // 交给当前终端页；接管的终端实体不会重新构造，这里显式交还。
             this.focus_active_terminal(window, cx);
+        }
+        // 集成只在首个普通窗口挂载（D4），且由配置开关决定（默认关）。
+        if attach_integrations && this.herdr.enabled {
+            this.enable_herdr(window, cx);
         }
         // 原版 `initWindowAttribute`：maximum 走
         // `setWindowState(WindowMaximized)`，fullscreen 走 `switchFullscreen(true)`。
@@ -1345,6 +1410,7 @@ impl MainWindow {
         let tab = TabState {
             title: terminal.read(cx).display_title(),
             root: SplitNode::pane(terminal.read(cx).pane_id, terminal),
+            plugin: None,
         };
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
@@ -1358,6 +1424,191 @@ impl MainWindow {
         self.new_tab_with(LaunchOptions::default(), window, cx);
     }
 
+    /// herdr 集成标签在标签列表中的下标。
+    fn herdr_tab_index(&self) -> Option<usize> {
+        self.tabs.iter().position(|tab| {
+            tab.plugin
+                .as_ref()
+                .is_some_and(|plugin| plugin.plugin_id == HERDR_PLUGIN_ID)
+        })
+    }
+
+    /// 启用集成：创建不可关闭的 herdr 标签（已存在则只刷新状态）。
+    fn enable_herdr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.herdr_tab_index().is_some() {
+            self.herdr_status = IntegrationStatus::Running;
+            return;
+        }
+        let Some(herdr) = herdr_binary() else {
+            // 未安装：后台从上游 Release 下载，装好后自动建标签。
+            self.herdr_status = IntegrationStatus::Downloading;
+            self.spawn_herdr_download(cx);
+            return;
+        };
+        self.herdr_error = None;
+        self.herdr_version = herdr_version(&herdr);
+        let launch = LaunchOptions {
+            command: Some(vec![herdr.display().to_string()]),
+            // 与 `-e` 一致：退出后终端保留；插件标签按键重启而不是关闭。
+            exit_policy: ExitPolicy::new(true),
+            restart_on_exit: true,
+            ..LaunchOptions::default()
+        };
+        let terminal = self.create_terminal(launch.clone(), window, cx);
+        let pane_id = terminal.read(cx).pane_id;
+        // 固定标签：herdr 永远在 0 位（应用图标右侧），不随新建标签后移。
+        let had_tabs = !self.tabs.is_empty();
+        self.tabs.insert(
+            0,
+            TabState {
+                title: "herdr".to_string(),
+                root: SplitNode::pane(pane_id, terminal),
+                plugin: Some(PluginTab {
+                    plugin_id: HERDR_PLUGIN_ID.to_string(),
+                    launch,
+                    restart_on_exit: self.herdr.restart_on_exit,
+                    policy: RestartPolicy::default(),
+                }),
+            },
+        );
+        if had_tabs {
+            // 当前页索引右移，保持用户原来看到的标签不变。
+            self.active_tab += 1;
+        }
+        // D3：不抢当前焦点（只是插到 0 位，选中项仍指向原标签）。
+        self.herdr_status = IntegrationStatus::Running;
+        self.sync_tab_state(cx);
+        self.spawn_herdr_status_poll(cx);
+        cx.notify();
+    }
+
+    /// 停用集成：关闭 herdr 标签（它本身不可关闭，这里是唯一的移除入口）。
+    fn disable_herdr(&mut self, cx: &mut Context<Self>) {
+        if let Some(index) = self.herdr_tab_index() {
+            let mut terminals = Vec::new();
+            self.tabs[index].root.collect_terminals(&mut terminals);
+            for terminal in terminals {
+                terminal.update(cx, |term, _| term.kill());
+            }
+            self.tabs.remove(index);
+            if index < self.active_tab {
+                self.active_tab -= 1;
+            } else if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len().saturating_sub(1);
+            }
+            self.sync_tab_state(cx);
+            cx.notify();
+            self.close_window_if_empty(cx);
+        }
+        self.herdr_status = IntegrationStatus::Disabled;
+    }
+
+    /// 设置页开关：写配置并立即生效。
+    fn set_herdr_enabled(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.herdr.enabled == enabled {
+            return;
+        }
+        self.herdr.enabled = enabled;
+        if let Err(error) = self.herdr.save() {
+            log::warn!("herdr: 保存集成配置失败: {error}");
+        }
+        if enabled {
+            self.enable_herdr(window, cx);
+        } else {
+            self.disable_herdr(cx);
+        }
+    }
+
+    /// 周期刷新 herdr 标签标题（agent 数 / blocked 摘要）。
+    /// 集成关闭或标签消失后任务自行退出。
+    fn spawn_herdr_status_poll(&mut self, cx: &mut Context<Self>) {
+        if self.herdr_poll_active {
+            return;
+        }
+        self.herdr_poll_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(5))
+                    .await;
+                let keep = this
+                    .update(cx, |this, _| {
+                        this.herdr.enabled
+                            && this.herdr.show_agent_status
+                            && this.herdr_tab_index().is_some()
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+                // 子进程调用放后台线程，避免阻塞 UI。
+                let summary = cx.background_spawn(async { herdr_agent_summary() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(summary) = summary {
+                        this.apply_herdr_summary(summary, cx);
+                    }
+                });
+            }
+            let _ = this.update(cx, |this, _| this.herdr_poll_active = false);
+        })
+        .detach();
+    }
+
+    /// 把 agent 摘要写进 herdr 标签标题。
+    fn apply_herdr_summary(&mut self, summary: AgentSummary, cx: &mut Context<Self>) {
+        let Some(index) = self.herdr_tab_index() else {
+            return;
+        };
+        let state = if self.herdr_status == IntegrationStatus::Stopped {
+            State::Stopped
+        } else {
+            State::Running
+        };
+        self.tabs[index].title = format_title(summary, state, self.herdr.show_agent_status);
+        self.sync_tab_state(cx);
+        cx.notify();
+    }
+
+    /// herdr 缺失时的自动下载（后台任务；完成后自动建标签）。
+    fn spawn_herdr_download(&mut self, cx: &mut Context<Self>) {
+        if self.herdr_download_active {
+            return;
+        }
+        self.herdr_download_active = true;
+        let handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async { herdr_download_sync() })
+                .await;
+            let _ = this.update(cx, |this, _| {
+                this.herdr_download_active = false;
+            });
+            match result {
+                Ok(version) => {
+                    let _ = cx.update_window(handle, move |view, window, cx| {
+                        let Ok(main) = view.downcast::<MainWindow>() else {
+                            return;
+                        };
+                        let _ = main.update(cx, |this, cx| {
+                            this.herdr_version = Some(version);
+                            if this.herdr.enabled {
+                                this.enable_herdr(window, cx);
+                            }
+                        });
+                    });
+                }
+                Err(error) => {
+                    log::warn!("herdr: 自动下载失败: {error}");
+                    let _ = this.update(cx, |this, _| {
+                        this.herdr_status = IntegrationStatus::Missing;
+                        this.herdr_error = Some(error);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     /// 分屏（原版 `TermWidgetPage::split` + `slotShortcut*Split`）：
     /// - 终端总数达到 `MAXWIDGETCOUNT` 时静默忽略（原版 `isCountEnable`）；
     /// - 第 1 层两种方向都可分；第 2 层只能分与父分割器垂直的方向
@@ -1367,6 +1618,10 @@ impl MainWindow {
     fn split_active(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             self.new_tab(window, cx);
+            return;
+        }
+        // 插件标签不支持分屏：herdr 自身就是多路复用器，且重启策略按单 pane 设计。
+        if !self.tabs[self.active_tab].is_closable() {
             return;
         }
         let total: usize = self.tabs.iter().map(|tab| tab.root.pane_count()).sum();
@@ -1550,6 +1805,10 @@ impl MainWindow {
         if index >= self.tabs.len() {
             return;
         }
+        // 防御：插件标签不可关闭（正常入口已在 request_close_tab 拦截）。
+        if !self.tabs[index].is_closable() {
+            return;
+        }
         // 原版 closeTab：showPlugin(PLUGIN_TYPE_NONE)。
         self.hide_plugin_deferred(cx);
         let terminals = {
@@ -1595,6 +1854,10 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         if index >= self.tabs.len() {
+            return;
+        }
+        // 插件标签不可拖出：它的归属与重启策略留在本窗口。
+        if !self.tabs[index].is_closable() {
             return;
         }
         let mut tab = Some(self.tabs.remove(index));
@@ -1670,7 +1933,7 @@ impl MainWindow {
         let mode = WindowMode::resolve(None, &settings.window_use_on_starting);
         let options = crate::window_options_at(&settings, mode, origin, cx);
         let result = cx.open_window(options, move |window, cx| {
-            cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], window, cx))
+            cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], false, window, cx))
         });
         match result {
             Ok(handle) => {
@@ -1687,6 +1950,10 @@ impl MainWindow {
     /// `showExitConfirmDialog(CloseType_Tab, ...)`）。
     fn request_close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
+            return;
+        }
+        // 插件标签不可关闭：所有关闭入口（关闭钮、右键、快捷键、菜单）统一在此拦截。
+        if !self.tabs[index].is_closable() {
             return;
         }
         let count = running_terminal_count(&self.tabs[index], cx);
@@ -1733,10 +2000,17 @@ impl MainWindow {
         if keep >= self.tabs.len() {
             return;
         }
-        let mut kept = None;
+        // 插件标签不可关闭：除目标标签外一律保留。
+        let closable: Vec<bool> = self.tabs.iter().map(TabState::is_closable).collect();
+        let kept_indices = close_others_keep(&closable, keep);
+        let active = kept_indices
+            .iter()
+            .position(|index| *index == keep)
+            .unwrap_or(0);
+        let mut kept = Vec::with_capacity(kept_indices.len());
         for (index, tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
-            if index == keep {
-                kept = Some(tab);
+            if kept_indices.contains(&index) {
+                kept.push(tab);
                 continue;
             }
             let mut terminals = Vec::new();
@@ -1745,10 +2019,8 @@ impl MainWindow {
                 terminal.update(cx, |term, _| term.kill());
             }
         }
-        if let Some(tab) = kept {
-            self.tabs = vec![tab];
-            self.active_tab = 0;
-        }
+        self.tabs = kept;
+        self.active_tab = active;
         self.sync_tab_state(cx);
         cx.notify();
         self.close_window_if_empty(cx);
@@ -1846,7 +2118,7 @@ impl MainWindow {
     fn handle_child_exit(
         &mut self,
         pane_id: usize,
-        _exit_code: Option<i32>,
+        exit_code: Option<i32>,
         cx: &mut Context<Self>,
     ) {
         let Some(tab_index) = self
@@ -1857,7 +2129,13 @@ impl MainWindow {
             return;
         };
         let pane_count = self.tabs[tab_index].root.pane_count();
-        match ExitDisposition::for_counts(pane_count, self.tabs.len()) {
+        let disposition = ExitDisposition::for_counts(pane_count, self.tabs.len());
+        // 插件标签不可关闭：最后一个 pane 退出时保留标签，交给重启策略（T7）。
+        if plugin_tab_kept_on_exit(!self.tabs[tab_index].is_closable(), disposition) {
+            self.on_plugin_tab_exit(tab_index, pane_id, exit_code, cx);
+            return;
+        }
+        match disposition {
             ExitDisposition::RemovePane => {
                 self.tabs[tab_index].root.remove_pane(pane_id);
                 self.sync_tab_state(cx);
@@ -1882,6 +2160,89 @@ impl MainWindow {
                 self.close_window_if_empty(cx);
             }
         }
+    }
+
+    /// 插件标签内的 TUI 退出：按策略退避重启，或停在停止态等手动重启。
+    fn on_plugin_tab_exit(
+        &mut self,
+        tab_index: usize,
+        pane_id: usize,
+        code: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plugin) = self.tabs[tab_index].plugin.as_mut() else {
+            return;
+        };
+        match plugin.policy.on_exit(code, plugin.restart_on_exit) {
+            RestartDecision::Stop => {
+                self.tabs[tab_index].title =
+                    format_title(AgentSummary::default(), State::Stopped, true);
+                self.herdr_status = IntegrationStatus::Stopped;
+                self.sync_tab_state(cx);
+                cx.notify();
+            }
+            RestartDecision::RestartAfter(delay) => {
+                self.tabs[tab_index].title = "herdr（重启中…）".to_string();
+                self.herdr_status = IntegrationStatus::Running;
+                self.sync_tab_state(cx);
+                cx.notify();
+                self.schedule_plugin_restart(pane_id, delay, cx);
+            }
+        }
+    }
+
+    /// 退避后在原标签内重启 TUI（子进程退出回调里没有窗口，用窗口句柄调度）。
+    fn schedule_plugin_restart(
+        &mut self,
+        pane_id: usize,
+        delay: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.window_handle;
+        cx.spawn(async move |_this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = cx.update_window(handle, move |view, window, cx| {
+                let Ok(main) = view.downcast::<MainWindow>() else {
+                    return;
+                };
+                let _ = main.update(cx, |this, cx| this.restart_plugin_tab(pane_id, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    /// 在插件标签内重新拉起启动命令：旧终端替换为新终端。
+    fn restart_plugin_tab(
+        &mut self,
+        pane_id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.root.contains_pane(pane_id))
+        else {
+            return;
+        };
+        let Some(launch) = self.tabs[tab_index]
+            .plugin
+            .as_ref()
+            .map(|plugin| plugin.launch.clone())
+        else {
+            return;
+        };
+        if let Some(plugin) = self.tabs[tab_index].plugin.as_mut() {
+            plugin.policy.reset();
+        }
+        let terminal = self.create_terminal(launch, window, cx);
+        let new_pane = terminal.read(cx).pane_id;
+        self.menu_contexts.remove(&pane_id);
+        self.tabs[tab_index].root = SplitNode::pane(new_pane, terminal);
+        self.tabs[tab_index].title = "herdr".to_string();
+        self.sync_tab_state(cx);
+        self.focus_active_terminal_deferred(cx);
+        cx.notify();
     }
 
     /// 关窗时持久化几何，保持与原版 `wininfo-config.conf` 的读写一致。
@@ -1920,7 +2281,28 @@ impl MainWindow {
         save_window_state(bounds);
     }
 
+    /// herdr 是固定标签：始终钉在 0 位（应用图标右侧）。
+    ///
+    /// 新建标签、拖动重排或「关闭其他标签页」都可能改变它的下标，这里统一
+    /// 复位，并同步修正当前选中项，避免切错页。
+    fn pin_herdr_first(&mut self) {
+        let Some(index) = self.herdr_tab_index() else {
+            return;
+        };
+        if index == 0 {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        self.tabs.insert(0, tab);
+        if self.active_tab == index {
+            self.active_tab = 0;
+        } else if self.active_tab < index {
+            self.active_tab += 1;
+        }
+    }
+
     fn sync_tab_state(&mut self, cx: &mut Context<Self>) {
+        self.pin_herdr_first();
         self.sync_menu_context(cx);
         // 原版 `Service::currentTermChange`：编码面板显示时切换终端，
         // 勾选/焦点跟随新终端的当前编码。
@@ -1939,7 +2321,19 @@ impl MainWindow {
         let items: Vec<TabItem> = self
             .tabs
             .iter()
-            .map(|tab| TabItem::new(tab.title.clone()))
+            .map(|tab| {
+                let item = TabItem::new(tab.title.clone());
+                if tab
+                    .plugin
+                    .as_ref()
+                    .is_some_and(|plugin| plugin.plugin_id == HERDR_PLUGIN_ID)
+                {
+                    // 官方 herdr 图标（安装在 hicolor 主题下）。
+                    item.icon(DtkIcon::from_theme("herdr-app"))
+                } else {
+                    item
+                }
+            })
             .collect();
         let selected = self.active_tab.min(self.tabs.len().saturating_sub(1));
         self.tab_state.update(cx, |state, cx| {
@@ -1979,6 +2373,10 @@ impl MainWindow {
     fn refresh_titles(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for tab in &mut self.tabs {
+            // 插件标签的标题由插件管理（herdr 状态摘要），不被 TUI 的终端标题覆盖。
+            if tab.plugin.is_some() {
+                continue;
+            }
             let terminal = tab.active_terminal();
             let (format, args) = {
                 let term = terminal.read(cx);
@@ -2432,6 +2830,12 @@ impl MainWindow {
             TerminalAction::NewTab => self.new_tab(window, cx),
             TerminalAction::NewTerminal { vertical } => self.split_active(vertical, window, cx),
             TerminalAction::ClosePane => self.request_close_pane(cx),
+            TerminalAction::RestartPane => {
+                if let Some(terminal) = self.active_terminal() {
+                    let pane_id = terminal.read(cx).pane_id;
+                    self.restart_plugin_tab(pane_id, window, cx);
+                }
+            }
             TerminalAction::CloseOtherPanes => self.request_close_other_panes(cx),
             TerminalAction::FocusPane(pane_id) => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2473,27 +2877,8 @@ impl MainWindow {
                 self.switch_to_tab(index, window, cx);
             }
             TerminalAction::CloseOtherTabs => {
-                let keep = self.active_tab;
-                let mut kept = None;
-                let mut removed = Vec::new();
-                for (i, tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
-                    if i == keep {
-                        kept = Some(tab);
-                    } else {
-                        removed.push(tab);
-                    }
-                }
-                for tab in &removed {
-                    let mut terminals = Vec::new();
-                    tab.root.collect_terminals(&mut terminals);
-                    for term in terminals {
-                        term.update(cx, |term, _| term.kill());
-                    }
-                }
-                self.tabs = kept.into_iter().collect();
-                self.active_tab = 0;
-                self.sync_tab_state(cx);
-                cx.notify();
+                // 与「关闭其他标签页」菜单共用实现：插件标签不可关闭，必须保留。
+                self.close_other_tabs(self.active_tab, cx);
             }
             TerminalAction::ToggleFullscreen => {
                 self.toggle_fullscreen(window, cx);
@@ -2590,7 +2975,7 @@ impl MainWindow {
         let options = crate::window_options_with_offset(&settings, mode, 48.0, 48.0, cx);
         let result = cx.open_window(
             options,
-            |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, window, cx)),
+            |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, false, window, cx)),
         );
         match result {
             Ok(handle) => {
@@ -5094,24 +5479,42 @@ impl MainWindow {
         };
         let layout = settings_ui::layout(visibility);
         let offset = self.settings_scroll.read(cx).offset as f32;
-        let current_nav = settings_ui::nav_index_for_offset(&layout, offset);
         let content_width = settings_ui::DIALOG_WIDTH
             - settings_ui::NAV_WIDTH
             - 2.0 * settings_ui::CONTENT_MARGIN;
         let view_height = settings_ui::DIALOG_HEIGHT
             - settings_ui::HEADER_HEIGHT
             - 2.0 * settings_ui::CONTENT_MARGIN;
+        // 侧栏包含原版分组和追加在内容末尾的「集成」大项。
+        let nav = settings_ui::nav_entries(&layout);
+        let current_nav = settings_ui::nav_index_for_offset(&nav, offset, view_height);
+
+        let status = {
+            let base = match &self.herdr_version {
+                Some(version) => format!("{} · herdr {}", self.herdr_status.label(), version),
+                None => self.herdr_status.label().to_string(),
+            };
+            match &self.herdr_error {
+                Some(error) => format!("{base} · {error}"),
+                None => base,
+            }
+        };
+        let integration_rows = settings_ui::integration_rows(self.herdr.enabled, &status);
+        let integration_height =
+            settings_ui::integration_group_height(integration_rows.len());
 
         let mut content = div().flex().flex_col().w_full();
         for group in &layout.groups {
             content = content.child(self.render_settings_group(group, cx));
         }
-        content = content.child(self.render_settings_reset(cx));
+        content = content
+            .child(self.render_integration_group(&integration_rows, cx))
+            .child(self.render_settings_reset(cx));
         let scroll = ScrollArea::new(
             "settings-scroll",
             &self.settings_scroll,
             view_height as f64,
-            layout.total_height as f64,
+            (layout.total_height + integration_height) as f64,
         )
         .width(content_width as f64)
         .child(content);
@@ -5156,7 +5559,7 @@ impl MainWindow {
                     .flex()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(self.render_settings_sidebar(&layout, current_nav, cx))
+                    .child(self.render_settings_sidebar(&nav, current_nav, cx))
                     .child(
                         div()
                             .flex_1()
@@ -5214,7 +5617,7 @@ impl MainWindow {
 
     fn render_settings_sidebar(
         &self,
-        layout: &settings_ui::Layout,
+        nav: &[settings_ui::NavEntry],
         current: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5225,26 +5628,32 @@ impl MainWindow {
             .py(px(8.))
             .flex()
             .flex_col();
-        for (index, entry) in layout.nav.iter().enumerate() {
+        for (index, entry) in nav.iter().enumerate() {
             let selected = index == current;
             let weak = cx.weak_entity();
             let target = entry.offset as f64;
-            let mut highlight = p.highlight().to_hsla();
-            highlight.a = 0.12;
             column = column.child(
                 div()
                     .id(("settings-nav", index))
                     .h(px(36.))
-                    .w_full()
+                    .mx(px(8.))
                     .flex()
                     .items_center()
-                    .pl(px(if entry.level == 1 { 10.0 } else { 30.0 }))
-                    .pr(px(10.))
-                    .text_size(px(if entry.level == 1 { 14.0 } else { 13.0 }))
+                    .pl(px(if entry.level == 1 { 2.0 } else { 22.0 }))
+                    .pr(px(8.))
+                    .text_size(px(if entry.level == 1 {
+                        settings_ui::NAV_L1_FONT_SIZE
+                    } else {
+                        settings_ui::NAV_L2_FONT_SIZE
+                    }))
                     .when(entry.level == 1, |d| d.font_weight(FontWeight::MEDIUM))
-                    .when(selected, |d| d.rounded(px(6.)).bg(highlight))
+                    // 原版导航选中项是实心高亮底 + 高亮前景色文字
+                    // （navigationdelegate.cpp 直接画选中态）。
+                    .when(selected, |d| {
+                        d.rounded(px(6.)).bg(p.highlight().to_hsla())
+                    })
                     .text_color(if selected {
-                        p.highlight().to_hsla()
+                        p.highlighted_text().to_hsla()
                     } else {
                         p.text().to_hsla()
                     })
@@ -5282,23 +5691,18 @@ impl MainWindow {
                     .gap(px(10.))
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(px(settings_ui::TITLE_L1_FONT_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_title().to_hsla())
                             .child(crate::i18n::tr(layout.group.label)),
                     )
                     .child(div().flex_1().h(px(1.)).bg(p.frame_border().to_hsla())),
-            );
+            )
+            .child(div().h(px(settings_ui::BLOCK_GAP)));
         for subgroup in &layout.subgroups {
-            let mut rows = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .rounded(px(8.))
-                .bg(p.base().to_hsla())
-                .overflow_hidden();
-            for (index, row) in subgroup.rows.iter().enumerate() {
-                rows = rows.child(self.render_settings_row(row, index > 0, cx));
+            let mut rows = div().w_full().flex().flex_col();
+            for row in &subgroup.rows {
+                rows = rows.child(self.render_settings_row(row, cx));
             }
             group = group.child(
                 div()
@@ -5311,57 +5715,170 @@ impl MainWindow {
                             .flex()
                             .items_center()
                             .pl(px(10.))
-                            .text_size(px(14.))
+                            .text_size(px(settings_ui::TITLE_L2_FONT_SIZE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_title().to_hsla())
                             .child(crate::i18n::tr(subgroup.subgroup.label)),
                     )
+                    .child(div().h(px(settings_ui::BLOCK_GAP)))
                     .child(rows),
             );
         }
         group.into_any_element()
     }
 
-    fn render_settings_row(
+    /// gpterm 扩展的「集成」分组（不在原版 DSettings 里，追加在内容区最后）。
+    fn render_integration_group(
         &self,
-        row: &'static settings_ui::Row,
-        separator: bool,
+        rows: &[settings_ui::IntegrationRow],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = cx.dtk_palette().clone();
-        let mut element = div()
-            .h(px(settings_ui::ROW_HEIGHT))
+        let height = settings_ui::integration_group_height(rows.len());
+        let mut rows_el = div().w_full().flex().flex_col();
+        for row in rows {
+            rows_el = rows_el.child(self.render_integration_row(row, cx));
+        }
+        div()
+            .h(px(height))
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(settings_ui::TITLE_L1_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(settings_ui::TITLE_L1_FONT_SIZE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_title().to_hsla())
+                            .child(crate::i18n::tr(settings_ui::INTEGRATION_GROUP_LABEL)),
+                    )
+                    .child(div().flex_1().h(px(1.)).bg(p.frame_border().to_hsla())),
+            )
+            .child(div().h(px(settings_ui::BLOCK_GAP)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(px(settings_ui::TITLE_L2_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .pl(px(10.))
+                            .text_size(px(settings_ui::TITLE_L2_FONT_SIZE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.text_title().to_hsla())
+                            .child(crate::i18n::tr(settings_ui::INTEGRATION_SUBGROUP_LABEL)),
+                    )
+                    .child(div().h(px(settings_ui::BLOCK_GAP)))
+                    .child(rows_el),
+            )
+            .into_any_element()
+    }
+
+    fn render_integration_row(
+        &self,
+        row: &settings_ui::IntegrationRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mut card = div()
+            .h_full()
             .w_full()
             .flex()
             .items_center()
-            .px(px(10.));
-        if separator {
-            element = element.border_t_1().border_color(p.frame_border().to_hsla());
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(p.base().to_hsla());
+        match row.kind {
+            settings_ui::IntegrationRowKind::Toggle => card = card.child(
+                CheckBox::new("integration-herdr-enabled")
+                    .label(row.label.clone())
+                    .checked(row.checked)
+                    .on_change(cx.listener(|this, checked, window, cx| {
+                        this.set_herdr_enabled(*checked, window, cx);
+                        cx.notify();
+                    })),
+            ),
+            settings_ui::IntegrationRowKind::Status => {
+                card = card
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .text_color(p.text().to_hsla())
+                            .child(row.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .text_color(p.text().to_hsla())
+                            .child(row.detail.clone()),
+                    );
+            }
         }
+        // 行槽固定 ROW_HEIGHT，卡片上下各 1px，相邻行之间留 2px。
+        div()
+            .h(px(settings_ui::ROW_HEIGHT))
+            .w_full()
+            .py(px(1.))
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_settings_row(
+        &self,
+        row: &'static settings_ui::Row,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.dtk_palette().clone();
+        let mut card = div()
+            .h_full()
+            .w_full()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(p.base().to_hsla());
         match row.kind {
             // 复选框行没有左侧标签：QCheckBox 自带文字，铺满整行（原版
             // createCheckboxOptionHandle 返回 (checkbox, nullptr)）。
-            RowKind::Checkbox => element
-                .child(self.render_settings_checkbox(row, cx))
-                .into_any_element(),
-            _ => element
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w(px(200.))
-                        .text_color(p.text().to_hsla())
-                        .child(crate::i18n::tr(row.label)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .flex()
-                        .items_center()
-                        .child(self.render_settings_control(row, cx)),
-                )
-                .into_any_element(),
+            RowKind::Checkbox => card = card.child(self.render_settings_checkbox(row, cx)),
+            _ => {
+                card = card
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .text_color(p.text().to_hsla())
+                            .child(crate::i18n::tr(row.label)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .child(self.render_settings_control(row, cx)),
+                    );
+            }
         }
+        // 行槽固定 ROW_HEIGHT，卡片上下各 1px，相邻行之间留 2px
+        //（原版 DBackgroundGroup itemSpacing=1 的视觉近似）。
+        div()
+            .h(px(settings_ui::ROW_HEIGHT))
+            .w_full()
+            .py(px(1.))
+            .child(card)
+            .into_any_element()
     }
 
     fn render_settings_checkbox(
@@ -6098,13 +6615,19 @@ impl MainWindow {
         let close_weak_right = close_weak.clone();
         let item_weak = cx.weak_entity();
         let items: Vec<TitlebarMenuItem> = match popup.kind {
-            PopupKind::Tab(_) => vec![
-                TitlebarMenuItem::new(crate::t!("关闭标签页")).action(0),
-                TitlebarMenuItem::new(crate::t!("关闭其他标签页"))
-                    .action(1)
-                    .disabled(self.tabs.len() < 2),
-                TitlebarMenuItem::new(crate::t!("重命名标题")).action(2),
-            ],
+            PopupKind::Tab(index) => {
+                // 插件标签不可关闭：菜单项置灰（「关闭其他标签页」仍会保留它）。
+                let closable = self.tabs.get(index).is_none_or(|tab| tab.is_closable());
+                vec![
+                    TitlebarMenuItem::new(crate::t!("关闭标签页"))
+                        .action(0)
+                        .disabled(!closable),
+                    TitlebarMenuItem::new(crate::t!("关闭其他标签页"))
+                        .action(1)
+                        .disabled(self.tabs.len() < 2),
+                    TitlebarMenuItem::new(crate::t!("重命名标题")).action(2),
+                ]
+            }
             PopupKind::Insert(0) | PopupKind::InsertSettings(0) => NORMAL_INSERT_ITEMS
                 .iter()
                 .enumerate()
@@ -6235,7 +6758,7 @@ impl MainWindow {
                     .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
                     .product_name(crate::t!("gpterm"))
-                    .version("0.1.0")
+                    .version("0.2.0")
                     .description(crate::t!(
                         "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，\
                          兼容深度终端 6.5.22 的配置、交互与外观。"
@@ -7222,6 +7745,9 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .bg(hsla(0.0, 0.0, 0.0, 0.42))
+            // 叠层盖住终端：终端根节点是 I 型指针，弹窗内恢复箭头
+            // （文本框等控件会自行声明 I 型）。
+            .cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
@@ -8033,6 +8559,74 @@ impl Render for MainWindow {
     }
 }
 
+/// 系统里可用的 herdr 可执行文件（PATH → ~/.local/bin → /usr/bin）。
+fn herdr_binary() -> Option<std::path::PathBuf> {
+    let home = dirs::home_dir()?;
+    let path_env = std::env::var_os("PATH");
+    let candidates = herdr_plugin::discovery::candidate_paths(path_env.as_deref(), &home);
+    herdr_plugin::discovery::find_herdr(&candidates)
+}
+
+/// 下载 herdr 到 `~/.local/bin/herdr`，返回安装后的版本号（失败给出可读原因）。
+///
+/// GitHub 匿名 API 限额 60 次/小时，发布信息缓存 6 小时（XDG cache），
+/// 过期才重新请求；镜像顺序见 `herdr_plugin::download::MIRRORS`。
+fn herdr_download_sync() -> Result<String, String> {
+    let home = dirs::home_dir().ok_or_else(|| "无法确定用户主目录".to_string())?;
+    let workdir = home.join(".local/share/gpterm/downloads");
+    std::fs::create_dir_all(&workdir).map_err(|error| error.to_string())?;
+    let cache_dir = dirs::cache_dir()
+        .unwrap_or_else(|| home.join(".cache"))
+        .join("gpterm");
+    std::fs::create_dir_all(&cache_dir).map_err(|error| error.to_string())?;
+    let api = cache_dir.join("herdr-release.json");
+    let fresh = std::fs::metadata(&api)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(6 * 60 * 60));
+    let fetcher = herdr_plugin::download::CommandFetcher::detect();
+    if !fresh {
+        fetcher
+            .fetch(herdr_plugin::download::HERDR_RELEASE_API, &api)
+            .map_err(|error| format!("获取发布信息失败: {error}"))?;
+    }
+    let text = std::fs::read_to_string(&api).map_err(|error| error.to_string())?;
+    let assets = herdr_plugin::download::parse_release_assets(&text)
+        .ok_or_else(|| "发布信息格式不正确".to_string())?;
+    let target = herdr_plugin::download::install_release(
+        &fetcher,
+        &assets,
+        std::env::consts::ARCH,
+        &home,
+    )?;
+    Ok(herdr_version(&target).unwrap_or_else(|| "unknown".to_string()))
+}
+
+/// `herdr agent list` → 摘要（失败返回 None，标题保持不变）。
+fn herdr_agent_summary() -> Option<AgentSummary> {
+    let herdr = herdr_binary()?;
+    let output = std::process::Command::new(herdr)
+        .args(["agent", "list"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    herdr_plugin::summarize_agents(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `herdr --version` → `0.9.5`（失败返回 None；只在启用/启动时调用一次）。
+fn herdr_version(path: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new(path)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    herdr_plugin::discovery::parse_version(&text)
+        .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8187,5 +8781,26 @@ mod tests {
         assert_eq!(root.active_terminal(), 2);
         assert_eq!(root.pane_count(), 2);
         assert!(!root.is_pane());
+    }
+
+    #[test]
+    fn close_others_keeps_target_and_plugin_tabs() {
+        // 三个普通标签：只留目标。
+        assert_eq!(close_others_keep(&[true, true, true], 1), vec![1]);
+        // 插件标签（不可关闭）无论位置都保留，顺序不变。
+        assert_eq!(close_others_keep(&[false, true, true], 1), vec![0, 1]);
+        assert_eq!(close_others_keep(&[true, true, false], 1), vec![1, 2]);
+        assert_eq!(close_others_keep(&[false, true, false], 2), vec![0, 2]);
+        // 目标本身即使是插件标签也保留。
+        assert_eq!(close_others_keep(&[true, false], 1), vec![1]);
+    }
+
+    #[test]
+    fn plugin_tab_survives_last_pane_exit() {
+        assert!(!plugin_tab_kept_on_exit(false, ExitDisposition::CloseTab));
+        assert!(plugin_tab_kept_on_exit(true, ExitDisposition::CloseTab));
+        assert!(plugin_tab_kept_on_exit(true, ExitDisposition::CloseWindow));
+        // 页内还有分屏：正常移除该分屏。
+        assert!(!plugin_tab_kept_on_exit(true, ExitDisposition::RemovePane));
     }
 }
