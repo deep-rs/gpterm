@@ -19,18 +19,10 @@
 
 ## 里程碑
 
-- [x] M1 工程基线与 6.6.0 版本 —— 验收：git 有基线提交；cargo build/test --offline --locked 通过；README/AGENTS/docs/parity.md 存在；Cargo、debian/changelog、About 三处版本均为 6.6.0；构建产物未入库。
-- [x] M2 原版配置与数据兼容 —— 验收：用原版 fixtures 做读取/写回往返测试通过；config.conf（DSettings 点号段与斜杠段）、server-config.conf（INI 分组）、customTheme.colorscheme、wininfo-config.conf 均无数据丢失，写回后原版仍可解析。
-- [x] M3 终端核心行为对齐 —— 验收：TermWidget 行为清单逐项通过（进程退出/自动关闭、搜索回滚定位、光标形状与闪烁、历史行数、鼠标滚轮上报、透明度/模糊、右键菜单全项、字体选择），关键行为有单测或手工证据。
-- [x] M4 窗口、标签与分屏对齐 —— 验收：TabBar/TermWidgetPage 行为清单通过（拖拽排序、拖出成新窗口、右键菜单、内联重命名、四方向焦点、关闭工作区语义、窗口模式与几何持久化），关键界面截图与原版无未记录差异。
-- [x] M5 设置、主题与快捷键对齐 —— 验收：DSettingsDialog 等价界面覆盖原版全部设置项且可持久化；快捷键管理器支持查看/修改/冲突检测/恢复默认；主题菜单含跟随系统/浅/深/10 内置/自定义主题编辑与预览；字体选择器可用。
-- [x] M6 远程管理与自定义命令对齐 —— 验收：右侧面板的分组、搜索、增删改、密码/私钥/编码等字段、连接与执行行为与原版一致；server-config 与自定义命令配置双向兼容。
-- [x] M7 系统集成与扩展功能对齐 —— 验收：DBus 单实例与参数转发、CLI 全选项（-w/--work-directory、-m、-C、-q、--keep-open）、雷神窗口、编码切换、sz/rz 上传下载、dsg-terminal-exec:// 协议均通过手工验收。
-- [x] M8 打包、回归与收尾 —— 验收：6.6.0 deb 构建并在测试机安装冒烟通过；docs/parity.md 全部条目通过；中英 i18n 接入；scripts/check.sh 通过；README/交接文档齐全。
-- [x] M9 已知差异收口（P2） —— 验收：分屏线可拖动调比例；标签可拖入其他窗口合并；标签溢出时出现左右滚动箭头；单测与 scripts/check.sh 通过，parity 已知差异相应更新。
+- [x] M9
 ## 当前焦点
-- 当前里程碑：M9（已知差异收口，done）
-- 下一步精确动作：无，项目完成。T34 分屏线拖动、T35 跨窗口拖标签合并、T36 标签溢出滚动箭头均已实现并验收；最终 `scripts/check.sh`、dtk-gpui 单测通过。交付物：`../deepin-terminal_6.6.0_amd64.deb`；证据见 `docs/parity.md`「M9 已知差异收口记录」。
+- 当前变更包：herdr-integration（.relay/spec/herdr-integration/），15/15 任务完成，门1/门2 已批。
+- 下一步精确动作：负责人提交并推送 dtk-gpui 的 TabItem::closable 后，`cargo update -p dtk-gpui` 并在 src/app.rs 的 sync_tab_state 恢复 `.closable(tab.is_closable())` 一行，跑 scripts/check.sh，再提交本仓库改动。
 - M6 遗留差异（不阻塞 M7）：端口文本域（原版 DSpinBox）、密码 memory-only/PTY 注入、证书平台文件框、窗口内叠层/自绘告警、Lucide 删除图标；自定义命令的窗口内叠层/添加后焦点回列表/Num* 录制限制。
 - M5 遗留差异（不阻塞 M7）：动态配色 9 套按社区版始终显示（原版专业版隐藏）；自定义主题取色用 6×8 标准色板，不支持任意 RGB/HSV；跟随系统不监听 `Global_Theme` 实时变化（打开菜单/切换时读取）；子菜单滚动后悬停高亮可能残留（gpui 滚动不重发 hover-exit）；小键盘 `Num*` 无法录制（拒绝只在配置校验层生效）。
 - M4 遗留差异（T34–T36 已收口分屏拖动/跨窗口合并/标签溢出滚动；其余不阻塞）：标签高度 40/32（原版 36/24）；重命名“插入”在光标处追加；几何只在关闭时落盘（原版另有 resize 300ms 防抖写入，最终结果等价）；新窗口模式跟随 `use_on_starting`（与 `-m` 无关，符合原版 `createNormalWindow` 语义）。
@@ -39,9 +31,21 @@
 
 <!-- 由 relay.js task/phase 命令生成，真相源 .relay/plan.json；发现记 findings：relay.js note "…" -->
 
-- [x] T34 分屏线拖动调整比例（QSplitter handle 语义）
-- [x] T35 跨窗口拖标签合并（insertFromMimeData 语义）
-- [x] T36 标签溢出左右滚动箭头（QTabBar usesScrollButtons）
+- [x] T1 验证 herdr TUI 在 gpterm 终端中的兼容性（spike）
+- [x] T2 修复 spike 发现的 herdr TUI 兼容缺口（无缺口则记录结论）
+- [x] T3 新增 crates/herdr-plugin 库成员骨架：宿主 trait、启动/停止/退出编排、标题与退避策略（含单测）
+- [x] T4 herdr 探测与自动下载：探测顺序、上游资产选择、镜像竞速、sha256、原子安装（含单测）
+- [x] T5 TabState 插件归属与全部关闭路径守卫（不可关闭标签）
+- [x] T6 dtk-gpui：TabItem 增加 per-tab closable，关闭钮按标签显隐
+- [x] T7 插件标签子进程退出处理：退避重启、停止态、Enter 重启
+- [x] T8 集成开关与启动接线：integrations.json 读写、HerdrHost trait 实现、开关即时生效
+- [x] T9 settings_ui 动态「集成」分组布局与高度计算（含单测）
+- [x] T10 设置页集成分组渲染：开关、状态、版本、下载进度、i18n
+- [x] T11 herdr 标签运行时编排：启动 TUI、状态轮询标题、重启
+- [x] T12 端到端验收：开关开启→herdr 标签；关闭全路径；关闭开关；重启保持
+- [x] T13 加固：ETag 节流、镜像列表复核、错误 UI、日志
+- [x] T14 文档与版本收口：README、docs/herdr-integration.md、版本三处同步
+- [x] T15 herdr 缺失时自动下载接线：后台任务、状态 UI、安装后自动建标签
 
 ## 决策与死路（追加式）
 - 2026-12-03 初始化计划。
