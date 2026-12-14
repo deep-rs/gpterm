@@ -1932,15 +1932,19 @@ impl MainWindow {
         let cli = Cli::default();
         let mode = WindowMode::resolve(None, &settings.window_use_on_starting);
         let options = crate::window_options_at(&settings, mode, origin, cx);
-        let result = cx.open_window(options, move |window, cx| {
+        let task = cx.open_window(options, move |window, cx| {
             cx.new(|cx| MainWindow::new_with_tabs(&cli, settings, scheme, vec![tab], false, window, cx))
         });
-        match result {
+        // open_window 在 gpui 0.3.16 起是异步的；detach 否则请求被取消。
+        cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
-            Err(_) => self_alert(self, crate::t!("无法打开新窗口"), cx),
-        }
+            Err(_) => {
+                let _ = this.update(cx, |this, cx| self_alert(this, crate::t!("无法打开新窗口"), cx));
+            }
+        })
+        .detach();
         self.sync_tab_state(cx);
         cx.notify();
         self.close_window_if_empty_keep_size(cx);
@@ -2973,16 +2977,19 @@ impl MainWindow {
         // 模式（`getConfigWindowState` 的默认分支）。
         let mode = WindowMode::resolve(None, &settings.window_use_on_starting);
         let options = crate::window_options_with_offset(&settings, mode, 48.0, 48.0, cx);
-        let result = cx.open_window(
+        let task = cx.open_window(
             options,
-            |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, false, window, cx)),
+            move |window, cx| cx.new(|cx| MainWindow::new(&cli, settings, scheme, false, window, cx)),
         );
-        match result {
+        cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
             }
-            Err(_) => self_alert(self, crate::t!("无法打开新窗口"), cx),
-        }
+            Err(_) => {
+                let _ = this.update(cx, |this, cx| self_alert(this, crate::t!("无法打开新窗口"), cx));
+            }
+        })
+        .detach();
     }
 
     fn toggle_maximize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6758,7 +6765,7 @@ impl MainWindow {
                     .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
                     .product_name(crate::t!("gpterm"))
-                    .version("0.2.1")
+                    .version("0.2.2")
                     .description(crate::t!(
                         "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，\
                          兼容深度终端 6.5.22 的配置、交互与外观。"

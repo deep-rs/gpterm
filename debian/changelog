@@ -1,3 +1,14 @@
+gpterm (0.2.2) unstable; urgency=medium
+
+  * Update dtk-gpui to 0.2.2 and gpui-kit to 0.13.0 (requires rustc 1.100
+    or newer); adapt to the now asynchronous App::open_window API.
+  * Forward mouse motion events with the xterm motion bit so drags work in
+    TUIs (herdr, tmux, vim): previously every motion was encoded as a new
+    button press, which broke drag selection while double-click kept
+    working.
+
+ -- GP Term contributors <maintainer@example.com>  Mon, 14 Dec 2026 12:33:10 +0800
+
 gpterm (0.2.1) unstable; urgency=medium
 
   * Pin the herdr tab at position 0 (next to the application icon), use

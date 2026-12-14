@@ -255,9 +255,12 @@ fn open_terminal_window(
     let cli = cli.clone();
     let settings = settings.clone();
     let scheme = scheme.clone();
-    match cx.open_window(options, move |window, cx| {
+    // gpui 0.3.16 起 open_window 是异步的（返回 Task）：句柄要等窗口真正建好
+    // 才能拿到，后续激活放在 spawn 里做；丢弃 Task 会取消打开请求，必须 detach。
+    let task = cx.open_window(options, move |window, cx| {
         cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, initial, window, cx))
-    }) {
+    });
+    cx.spawn(async move |cx| match task.await {
         Ok(handle) => {
             if !initial {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -267,7 +270,8 @@ fn open_terminal_window(
             "gpterm: {}",
             crate::i18n::tr_args("无法打开窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
         ),
-    }
+    })
+    .detach();
 }
 
 /// 原版 `WindowsManager::runQuakeWindow`：已有雷神窗则切换显隐，否则创建。
@@ -314,12 +318,15 @@ fn open_quake_window(
     let cli = cli.clone();
     let settings = settings.clone();
     let scheme = scheme.clone();
-    match cx.open_window(options, move |window, cx| {
+    let task = cx.open_window(options, move |window, cx| {
         cx.new(|cx| app::MainWindow::new(&cli, settings, scheme, false, window, cx))
-    }) {
+    });
+    cx.spawn(async move |cx| match task.await {
         Ok(handle) => {
-            cx.global_mut::<quake::QuakeState>().handle = Some(handle.into());
-            cx.global_mut::<quake::QuakeState>().hidden = false;
+            cx.update_global::<quake::QuakeState, _>(|state, _| {
+                state.handle = Some(handle.into());
+                state.hidden = false;
+            });
             let _ = handle.update(cx, |_, window, cx| {
                 window.defer(cx, |window, cx| {
                     // 窗口映射后再设置 WM 状态/位置，避免窗管忽略创建前的请求。
@@ -334,7 +341,8 @@ fn open_quake_window(
             "gpterm: {}",
             crate::i18n::tr_args("无法打开雷神窗口: {}", &[std::borrow::Cow::Owned(error.to_string())])
         ),
-    }
+    })
+    .detach();
 }
 
 fn main() {
