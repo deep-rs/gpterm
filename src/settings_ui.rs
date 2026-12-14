@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 原版 DSettingsDialog 的分组/选项描述与几何模型。
+//! DSettingsDialog 的分组/选项描述与几何模型。
 //!
-//! 对照基线 6.5.22：
+//! 对照：
 //! - `src/assets/other/default-config.json`：分组、键、类型、默认值、显隐；
-//! - `src/settings/settings_translation.cpp` 与
-//!   `translations/deepin-terminal_zh_CN.ts`：中文文案；
+//! - `src/settings/settings_translation.cpp` 与 `zh_CN` 翻译文件：中文文案；
 //! - dtkwidget `private/settings/content.cpp`：内容区布局（顶级分组标题 +
 //!   子分组标题 + 每项一行：标签 2/5、控件 3/5）、底部“恢复默认”；
 //! - dtkwidget `private/settings/navigation.cpp`：190px 侧栏列出

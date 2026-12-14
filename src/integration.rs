@@ -3,8 +3,8 @@
 
 //! herdr 集成的配置与状态。
 //!
-//! 配置放 `~/.config/gpterm/integrations.json`（gpterm 自有文件），**不**写原版
-//! `config.conf`，避免破坏 deepin-terminal 的双向兼容。
+//! 配置放 `~/.config/gpterm/integrations.json`（gpterm 自有文件），**不**写主程序的
+//! `config.conf`，避免破坏既有配置的双向兼容。
 
 use std::path::{Path, PathBuf};
 

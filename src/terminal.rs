@@ -410,7 +410,7 @@ struct MenuParams {
     quake: bool,
 }
 
-/// 按原版 `TermWidget::addMenuActions`（6.5.22）的顺序与条件生成菜单项：
+/// 按 `TermWidget::addMenuActions` 的顺序与条件生成菜单项：
 ///
 /// 链接动作 → 复制 → 粘贴 → 打开 → 在文件管理器中打开 → [分隔]
 /// → 横向分屏 → 纵向分屏 → 关闭工作区 → 关闭其他工作区 → [分隔]

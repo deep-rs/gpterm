@@ -2,8 +2,7 @@
 /target/
 **/*.rs.bk
 
-# Debian 打包中间产物 / 安装树（gpui-term 是改名前的旧构建树）
-/debian/gpui-term/
+# Debian 打包中间产物 / 安装树
 /debian/gpterm/
 /debian/.debhelper/
 /debian/debhelper-build-stamp
@@ -17,13 +16,8 @@
 /*.buildinfo
 /*.changes
 
-# 会话接力运行时状态（计划/发现/交接文档仍纳入版本库）
-/.relay/work/
-/.relay/heartbeat
-/.relay/chain.lock
-/.relay/config.json
-/.relay/runs.jsonl
-/.relay/chain.log
+# 会话接力（仅本地使用，不入库）
+/.relay/
 
 # 编辑器与系统杂项
 .DS_Store
@@ -33,7 +27,4 @@
 .idea/
 .vscode/
 
-# 会话接力看板（由 relay.js 从 plan.json 生成）
-/.relay/board.html
-/.relay/board.json
-/.relay/board.md
+.openbitfun/

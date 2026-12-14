@@ -3,7 +3,7 @@
 
 //! 右侧插件面板与页面查找栏的纯逻辑（无 GPUI 依赖，便于单测）。
 //!
-//! 对照原版 6.5.22：
+//! 参考实现对照：
 //! - `views/rightpanel.cpp`：面板宽 260、滑入/滑出 250ms OutQuad。
 //! - `views/commonpanel.cpp`：搜索框 + 列表 + 底部按钮的通用布局。
 //! - `remotemanage/*`、`customcommand/*`：条目模型与搜索匹配。
@@ -27,7 +27,7 @@ pub const PAGE_ANIM_MS: u64 = 300;
 pub const SPACE: f64 = 10.0;
 /// `COMMONHEIGHT`（普通模式按钮/搜索框高度）。
 pub const COMMON_HEIGHT: f64 = 36.0;
-/// `ListView::ItemWidget` 的固定宽度（6.5.22；6.5.40 才改为自适应）。
+/// `ListView::ItemWidget` 的固定宽度（旧版固定，后续版本才改为自适应）。
 pub const ITEM_WIDTH: f64 = 220.0;
 /// 普通模式条目高度（`s_ItemHeight`）。
 pub const ITEM_HEIGHT: f64 = 60.0;
@@ -42,7 +42,7 @@ pub const FIND_BAR_WIDTH: f64 = 382.0;
 pub const FIND_BAR_HEIGHT: f64 = 62.0;
 /// 分组页搜索框固定宽度（原版 `GROUPSEARCHWIDTH 172`）。
 pub const GROUP_SEARCH_WIDTH: f64 = 172.0;
-/// 6.5.22 的浮动查找栏没有大小写开关：QTermWidget 搜索固定大小写敏感。
+/// 浮动查找栏没有大小写开关：QTermWidget 搜索固定大小写敏感。
 pub const FIND_CASE_SENSITIVE: bool = true;
 
 /// `ServerConfigOptDlg` 服务器名长度上限（`MAX_NAME_LEN`）。

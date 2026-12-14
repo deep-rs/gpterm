@@ -1,19 +1,19 @@
 Source: gpterm
 Section: utils
 Priority: optional
-Maintainer: GPUI Terminal contributors <maintainer@example.com>
+Maintainer: sumdoll <sumdoll@163.com>
 Build-Depends: debhelper-compat (= 13), cargo, rustc, pkg-config,
  libdbus-1-dev, libfontconfig1-dev, libfreetype6-dev, libgl-dev,
  libwayland-dev, libx11-dev, libxcb1-dev, libxkbcommon-dev
 Standards-Version: 4.6.2
+Homepage: https://github.com/deep-rs/gpterm
 
 Package: gpterm
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, expect, zssh
-Description: GP Term, a Deepin Terminal compatible terminal emulator
- A Rust reimplementation of Deepin Terminal 6.5.22 on GPUI Kit and dtk-gpui.
- It keeps compatibility with the original user configuration files while
- providing workspaces, split panes, tabs, remote management, custom commands,
- quake mode, encoding selection and sz/rz file transfer.
+Description: GP Term, a terminal emulator
+ A terminal emulator written in Rust on GPUI Kit and dtk-gpui.
+ It provides workspaces, split panes, tabs, remote management, custom
+ commands, quake mode, encoding selection and sz/rz file transfer.
  .
  The command and desktop name are both `gpterm`.

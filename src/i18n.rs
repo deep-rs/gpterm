@@ -3,12 +3,12 @@
 
 //! Minimal Chinese/English UI catalogue.
 //!
-//! The 6.5.22 Qt sources use English as the translation source and ship
-//! `zh_CN` translations. This port keeps the Chinese text at the call sites
-//! (matching the zh_CN baseline) and looks up the original English source
-//! when the desktop locale is English. The table is generated from
-//! `translations/deepin-terminal_zh_CN.ts` plus UI strings that come from
-//! DTK standard dialogs / our in-window replacements.
+//! The Qt sources use English as the translation source and ship `zh_CN`
+//! translations. This port keeps the Chinese text at the call sites
+//! (matching the `zh_CN` baseline) and looks up the English source when the
+//! desktop locale is English. The table is generated from the `zh_CN`
+//! translation files plus UI strings that come from DTK standard dialogs /
+//! our in-window replacements.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -200,7 +200,8 @@ static EN_PAIRS: &[(&str, &str)] = &[
     ("浅色", "Light"),
     ("深度科技", "Deepin Technology"),
     ("gpterm", "gpterm"),
-    ("gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，兼容深度终端 6.5.22 的配置、交互与外观。", "gpterm is a terminal emulator built on GPUI Kit and dtk-gpui, compatible with Deepin Terminal 6.5.22 configuration, interaction and appearance."),
+    ("gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，由 deep-rs 维护。", "gpterm is a terminal emulator built on GPUI Kit and dtk-gpui, maintained by deep-rs."),
+    ("项目主页", "Project Homepage"),
     ("深色", "Dark"),
     ("添 加", "Add"),
     ("添加", "Add"),

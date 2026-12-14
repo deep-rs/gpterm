@@ -28,12 +28,10 @@ override_dh_auto_install:
 	install -D -m 0644 assets/icons/common/herdr-app.svg \
 		debian/gpterm/usr/share/icons/hicolor/scalable/apps/herdr-app.svg
 	# DConfig 元数据必须放在标准的 /usr/share/dsg/configs/<appid>/ 下，
-	# dde-dconfig 才能发现 appid（原版 CMake 的 /usr/share/dsg/config 是
-	# 旧路径，本机 dde-dconfig list 找不到 org.deepin.terminal 即因此）。
+	# dde-dconfig 才能发现 appid（旧的 /usr/share/dsg/config 路径不会被扫描）。
 	install -D -m 0644 assets/config/dconfig/org.velaos.term.json \
 		debian/gpterm/usr/share/dsg/configs/org.velaos.term/org.velaos.term.json
-	# 不再安装 deepin-debug-config 元数据：它要求系统存在
-	# deepin-terminal_debug.sh，而该脚本用原版 appid org.deepin.terminal
-	# 调 dde-dconfig，安装时触发器必然失败。gpterm 没有对应的系统脚本。
+	# 不再安装调试配置元数据：其安装触发器会执行系统脚本，而该脚本用未注册的
+	# appid 调 dde-dconfig，安装时必然失败。gpterm 没有对应的系统脚本。
 	install -D -m 0644 assets/config/logconfig/gpterm.json \
 		debian/gpterm/usr/share/deepin-log-viewer/deepin-log.conf.d/gpterm.json

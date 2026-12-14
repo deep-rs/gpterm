@@ -5,14 +5,14 @@
 //! files. Those files are embedded at build time so the Rust binary has no
 //! runtime dependency on the C++ source tree.
 //!
-//! 主题菜单/跟随系统/自定义主题的语义对齐原版：
+//! 主题菜单/跟随系统/自定义主题的语义对齐参考实现：
 //! - 菜单结构见 `MainWindow::addThemeMenuItems`（浅色/深色/跟随系统、
 //!   `addSeparator`、10 套内置、社区版动态配色、底部自定义主题）；
 //! - “跟随系统”不写进 `config.conf`，而是 DTK 应用级 DConfig
 //!   `org.deepin.dtk.preference/themeType`（0 跟随 / 1 浅色 / 2 深色），
 //!   与 `DGuiApplicationHelper::setPaletteType` 的落点一致；
-//! - 自定义主题文件是 `$XDG_CONFIG_HOME/deepin/deepin-terminal/customTheme.colorscheme`
-//!   （QSettings IniFormat），首次运行由原版 `Settings` 构造写入默认配色。
+//! - 自定义主题文件是配置目录下的 `customTheme.colorscheme`
+//!   （QSettings IniFormat），首次运行写入默认配色。
 
 use dtk_gpui::theme::ColorType;
 use std::path::{Path, PathBuf};
@@ -221,7 +221,7 @@ pub fn scheme(id: &str) -> ColorScheme {
     scheme_by_id(id).unwrap_or_else(|| scheme("Dark"))
 }
 
-/// 原版自定义主题文件：`$XDG_CONFIG_HOME/deepin/deepin-terminal/customTheme.colorscheme`。
+/// 自定义主题文件：配置目录下的 `customTheme.colorscheme`。
 pub fn custom_theme_path() -> PathBuf {
     crate::config::config_dir().join("customTheme.colorscheme")
 }
@@ -614,9 +614,8 @@ fn dde_config(args: &[&str]) -> Option<String> {
     }
 }
 
-/// 终端的 DConfig 应用 id。原版是 `org.deepin.terminal`（`DSGApplication::id()`
-/// 由应用管理器给出，不是二进制名）；本项目改名 gpterm 后用
-/// `org.velaos.term`，避免与原版共用同一份 DTK 偏好设置。
+/// 终端的 DConfig 应用 id。使用 `org.velaos.term`，避免与其他终端共用
+/// 同一份 DTK 偏好设置。
 const APP_ID: &str = "org.velaos.term";
 const DTK_PREFERENCE: &str = "org.deepin.dtk.preference";
 

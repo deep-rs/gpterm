@@ -18,12 +18,11 @@ fail() {
 echo "==> 版本一致性（Cargo.toml / debian/changelog / About）"
 cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 changelog_version=$(sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' debian/changelog)
-about_version=$(sed -n 's/.*\.version("\([^"]*\)").*/\1/p' src/app.rs | head -1)
 [ -n "$cargo_version" ] || fail "Cargo.toml 中未找到版本号"
 [ "$cargo_version" = "$changelog_version" ] ||
     fail "debian/changelog 版本 $changelog_version 与 Cargo.toml $cargo_version 不一致"
-[ "$cargo_version" = "$about_version" ] ||
-    fail "About 版本 $about_version 与 Cargo.toml $cargo_version 不一致"
+grep -q '\.version(env!("CARGO_PKG_VERSION"))' src/app.rs ||
+    fail "About 版本应读取 env!(\"CARGO_PKG_VERSION\")，不要硬编码"
 echo "    $cargo_version"
 
 echo "==> 桌面集成（.desktop / 图标 / 运行时依赖）"

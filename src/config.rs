@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Settings persistence. The layout follows the original deepin-terminal
-//! `~/.config/deepin/deepin-terminal/*.conf` files, so existing user settings are
-//! picked up when running this implementation.
+//! Settings persistence. The layout follows the existing user configuration
+//! files, so settings written by earlier versions are picked up when running
+//! this implementation.
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
@@ -491,8 +491,8 @@ impl Settings {
         );
         for (key, value) in &self.shortcuts {
             store.set("shortcuts", key, value);
-            // 6.5.40 起原版把键名修正为 horizontal_split；若用户配置里已有该键
-            // （例如系统装的是 6.5.40），同步写回，避免新旧原版读到不一致的值。
+            // 较新版本把键名修正为 horizontal_split；若用户配置里已有该键，
+            // 同步写回，避免新旧版本读到不一致的值。
             if key == "tab/horionzal_split" && store.contains("shortcuts", "tab/horizontal_split") {
                 store.set("shortcuts", "tab/horizontal_split", value);
             }
@@ -1169,7 +1169,7 @@ pub(crate) fn upsert_ini_entry(entries: &mut Vec<(String, String)>, key: &str, v
 
 #[cfg(test)]
 mod config_compat_tests {
-    //! 原版配置兼容测试：fixtures 全部来自原版 deepin-terminal（见 tests/fixtures/README.md）。
+    //! 配置兼容测试：fixtures 全部来自历史用户配置（见 tests/fixtures/README.md）。
 
     use super::*;
 
@@ -1309,7 +1309,7 @@ mod config_compat_tests {
             .insert("tab/horionzal_split".to_string(), "Ctrl+Alt+K".to_string());
         settings.save().expect("写回配置");
         let reloaded = ConfigStore::load(path);
-        // 原版键写入；6.5.40 的旧键若已存在也同步，两个版本都能读到新值。
+        // 新键写入；旧键若已存在也同步，两个版本都能读到新值。
         assert_eq!(
             reloaded.get("shortcuts", "tab/horionzal_split").as_deref(),
             Some("Ctrl+Alt+K")

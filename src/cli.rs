@@ -15,7 +15,7 @@
 //! 命令只在 `-e`/`--execute` 的精确 token 上截取；`-efoo`、`-e=foo`、
 //! `--execute=foo` 这些 Qt 紧凑/等号写法在原版会因 `indexOf` 找不到精确
 //! token 而误收集全部参数（会试图把程序自身当 shell 程序执行），这里按
-//! 显然意图解析为命令，不复制该缺陷（见 docs/parity.md 6.1）。
+//! 显然意图解析为命令，不复制该缺陷。
 
 #[derive(Clone, Debug, Default)]
 pub struct Cli {

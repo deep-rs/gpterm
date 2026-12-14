@@ -5,13 +5,10 @@
 
 ## 项目定位
 
-- 用 Rust 在 GPUI Kit + `dtk-gpui` 上 1:1 复刻 Deepin Terminal 6.5.22；旧同名包曾到 6.6.0，
-  改名后的独立包 `gpterm` 从 0.1.0 起。
-- 对外身份是独立应用 `gpterm`，DConfig 应用 id `org.velaos.term`；
-  不得再占用原版 `deepin-terminal` 的包名、`/usr/bin` 文件名、desktop/图标名或 D-Bus 名。
-- 功能基线只有一份：`~/work/repo/deepin-terminal` tag `6.5.22`（commit `625d610e`）。
-  系统 `/usr/bin/deepin-terminal` 是 6.5.40，**不得**拿它的行为当基线。
-- 不新增 6.5.22 之外的功能；交互、文案、默认值、配置键都以原版源码为准。
+- `gpterm` 是用 Rust 在 GPUI Kit + `dtk-gpui` 上实现的终端模拟器，对外是独立应用。
+- DConfig 应用 id 为 `org.velaos.term`；包名、`/usr/bin` 文件名、desktop/图标名与
+  D-Bus 名统一为 `gpterm`。
+- 不新增维护者既定范围之外的功能；交互、文案、默认值与配置键保持一致。
 
 ## 构建与检查
 
@@ -23,26 +20,24 @@ scripts/check.sh                     # M1 之后建立的本地门禁
 ```
 
 - 依赖离线可用：不要新增需要联网拉取的 crate；升级依赖前先确认 vendor/镜像可用。
-- `dtk-gpui` 是 sibling path 依赖（`../dtk-gpui`）。缺少控件/能力时**在 dtk-gpui 里补**，
+- `dtk-gpui` 是 sibling 仓库（本地 `../dtk-gpui`），`Cargo.toml` 以 git 依赖指向
+  `deep-rs/dtk-gpui` 的 `main`。缺少控件/能力时**在 dtk-gpui 里补**，
   不要在应用内临时绕过；不要 fork `gpui-kit`。
 
-## 版本号（三处必须同步）
+## 版本号
 
-1. `Cargo.toml` → `[package] version`
-2. `debian/changelog` → 首行包版本
-3. `src/app.rs` → “关于”对话框的版本字符串
-
-改版本后同步 `Cargo.lock`（`cargo update -p gpterm` 或等价方式），并保证
-`cargo build --offline --locked` 通过。
+- 唯一来源：`Cargo.toml` 的 `[package] version`。
+- “关于”对话框用 `env!("CARGO_PKG_VERSION")` 读取，不要硬编码。
+- 发布时同步 `debian/changelog` 首行与 `Cargo.lock`，并保证
+  `cargo build --offline --locked` 通过。
 
 ## 配置与数据兼容
 
-- 读写原版用户数据时不得丢失或改变原版可解析性：
+- 读写既有用户数据时不得丢失或改变可解析性：
   - `config.conf`：DSettings 段格式（`[basic.interface.theme]` + `value=`），同时兼容斜杠段；
-  - `server-config.conf`：原版 INI 分组（`user@host@port`），不是 TOML；
+  - `server-config.conf`：INI 分组（`user@host@port`），不是 TOML；
   - `command-config.conf`、`customTheme.colorscheme`、`wininfo-config.conf` 同理。
-- 应用已改名 `gpterm`，但配置目录仍故意沿用原版
-  `~/.config/deepin/deepin-terminal/`，以保证与原版双向兼容；不要改成 `gpterm` 目录。
+- 配置目录保持既有路径（见 `src/config.rs`），不要改名。
 - 已知历史坑：当前 `ConfigStore` 只识别斜杠段；`server-config.conf` 曾被写成 TOML；
   自定义主题曾读 `custom-theme.conf`。修这些时补往返测试（fixtures 放 `tests/fixtures/`）。
 
@@ -55,9 +50,9 @@ scripts/check.sh                     # M1 之后建立的本地门禁
 
 ## 入库范围
 
-- 入库：`src/`、`assets/`、`debian/` 源文件、`docs/`、`scripts/`、`.relay/` 计划与交接文档。
+- 入库：`src/`、`assets/`、`debian/` 源文件、`docs/`、`scripts/`。
 - 不入库：`target/`、`debian/gpterm/`、`debian/.debhelper/`、debhelper 中间文件、
-  `*.deb`、`.relay/work/`、`.relay/heartbeat`、`.relay/chain.lock`。
+  `*.deb`、`.relay/`（会话接力文档只在本地保留）。
 - 提交信息按全局规范写连续 trailer 块，`Log:` 必填；提交前用
   `git log -1 --format=%B | git interpret-trailers --parse` 自检。
 

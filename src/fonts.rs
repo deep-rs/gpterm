@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 终端字体规则：原版 6.5.22 的 pointSize 字号、单元格像素度量与等宽字体列表。
+//! 终端字体规则：pointSize 字号、单元格像素度量与等宽字体列表。
 //!
-//! 对照原版：
+//! 参考实现：
 //! - `default-config.json`：`basic.interface.font` 默认 `Noto Sans Mono`，
 //!   `basic.interface.font_size` 默认 11、范围 5..50；
 //!   `settings.cpp` 在默认字体不可用时换成系统 fixed 字体。

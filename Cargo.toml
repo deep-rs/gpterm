@@ -2,7 +2,8 @@
 name = "gpterm"
 version = "0.2.2"
 edition = "2024"
-description = "Deepin Terminal re-implemented on GPUI Kit + dtk-gpui"
+description = "A terminal emulator built on GPUI Kit and dtk-gpui"
+repository = "https://github.com/deep-rs/gpterm"
 license = "GPL-3.0-or-later"
 publish = false
 
@@ -12,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit = "0.13.0"
-dtk-gpui = { git = "https://github.com/re2zero/dtk-gpui.git", branch = "main" }
+dtk-gpui = { git = "https://github.com/deep-rs/dtk-gpui.git", branch = "main" }
 gpterm-herdr-plugin = { path = "crates/herdr-plugin" }
 alacritty_terminal = "0.26.0"
 portable-pty = "0.9.0"

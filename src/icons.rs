@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! App icons rendered from the original Deepin Terminal SVG assets.
+//! App icons rendered from the bundled SVG assets.
 //!
-//! The reference application resolves `deepin-terminal` through the system
-//! XDG/DCI icon theme.  To keep the port self-contained and independent from
-//! whichever icon theme happens to be installed, we embed the original SVG
-//! files from `assets/icons/` and rasterize them with the same renderer that
-//! dtk-gpui uses for its own theme icons.
+//! The system icon theme may not contain the application icons, so we embed
+//! the SVG files from `assets/icons/` and rasterize them with the same
+//! renderer that dtk-gpui uses for its own theme icons, keeping the
+//! application self-contained.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};

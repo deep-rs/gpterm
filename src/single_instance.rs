@@ -1,16 +1,14 @@
 // SPDX-FileCopyrightText: 2026 UnionTech Software Technology Co., Ltd.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 单实例与参数转发（对齐原版 `src/main/main.cpp` + `DBusManager`）。
+//! 单实例与参数转发（对齐 `src/main/main.cpp` + `DBusManager` 的语义）。
 //!
-//! 原版在 session bus 注册 `com.deepin.terminal.reborn`（对象 `/window`，
-//! 方法 `entry(as)`）：第一个实例持有名字并开窗；后续实例把命令行参数发给
-//! 已有实例后退出。注册失败一律按“已有实例”处理，与原版 `initDBus()`
-//! 返回 false 的分支一致。
+//! 在 session bus 注册 `org.velaos.term`（对象 `/window`，方法 `entry(as)`）：
+//! 第一个实例持有名字并开窗；后续实例把命令行参数发给已有实例后退出。
+//! 注册失败一律按“已有实例”处理，与 `initDBus()` 返回 false 的分支一致。
 //!
-//! 本项目改名 gpterm 后使用自己的服务名 `org.velaos.term`：继续用原版名字会
-//! 与原版 deepin-terminal（或旧包）互相“认为对方已运行”，把参数转发给别的
-//! 进程。
+//! 使用 gpterm 自己的服务名：沿用其他终端的名字会互相“认为对方已运行”，
+//! 把参数转发给别的进程。
 
 use std::io;
 use std::thread;

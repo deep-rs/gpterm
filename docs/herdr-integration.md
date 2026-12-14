@@ -23,8 +23,7 @@ gpterm 可以把 [herdr](https://herdr.dev)（面向 AI coding agent 的终端�
 
 ## 配置
 
-`~/.config/gpterm/integrations.json`（gpterm 自有文件；**不**写原版
-`~/.config/deepin/deepin-terminal/config.conf`）：
+`~/.config/gpterm/integrations.json`（gpterm 自有文件，不写入主程序配置）：
 
 ```json
 {

@@ -243,7 +243,7 @@ struct PopupMenuState {
 }
 
 /// “插入”菜单的占位符条目：（文案，插入的占位符）。
-/// 文案与 `translations/deepin-terminal_zh_CN.ts` 中 tabrenamewidget.cpp 一致。
+/// 文案与既有中文翻译（tabrenamewidget.cpp）一致。
 const NORMAL_INSERT_ITEMS: [(&str, &str); 7] = [
     ("程序名：%n", "%n"),
     ("当前目录（短）：%d", "%d"),
@@ -6771,13 +6771,12 @@ impl MainWindow {
                     .title(crate::t!("关于 gpterm"))
                     .product_icon(product_icon)
                     .product_name(crate::t!("gpterm"))
-                    .version("0.2.2")
+                    .version(env!("CARGO_PKG_VERSION"))
                     .description(crate::t!(
-                        "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，\
-                         兼容深度终端 6.5.22 的配置、交互与外观。"
+                        "gpterm 是基于 GPUI Kit 与 dtk-gpui 的终端模拟器，由 deep-rs 维护。"
                     ))
-                    .website_name(crate::t!("GPUI Kit"))
-                    .website_link("https://crates.io/crates/gpui-kit")
+                    .website_name(crate::t!("项目主页"))
+                    .website_link("https://github.com/deep-rs/gpterm")
                     .license(crate::t!("本程序遵循 GPL-3.0-or-later 授权协议发布。"))
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -7870,7 +7869,7 @@ const SSH_LOGIN_TEMPLATE: &str = include_str!("../assets/other/ssh_login.sh");
 /// 原版 `RemoteManagementPlugin::createShellFile`：把服务器配置写进临时
 /// expect 脚本，返回要发给终端的完整命令行。
 ///
-/// 密码按原版 6.5.22 的处理**不**放在命令行里（`<<PASSWORD>>` 替换为空），
+/// 密码按既有实现的处理**不**放在命令行里（`<<PASSWORD>>` 替换为空），
 /// 由 `inputRemotePassword` 在前台进程变成 expect 后按提示符注入。
 fn ssh_login_command(entry: &crate::config::ServerEntry) -> std::io::Result<String> {
     let use_key = !entry.private_key.trim().is_empty();
