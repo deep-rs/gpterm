@@ -127,6 +127,75 @@ pub struct ExitPolicy {
     pub keep_open: bool,
 }
 
+/// 鼠标上报事件类型，对应原版 `Vt102Emulation::sendMouseEvent` 的
+/// `eventType`（0 按下 / 1 移动 / 2 松开）。
+///
+/// 移动必须单独区分：xterm 协议用按钮号 + 32 表示“按住按钮移动”，
+/// 若按普通按下编码，TUI（herdr、tmux、vim 等）会把拖拽当成连续点击，
+/// 拖拽选择/拖动分屏线就全部失效，而双击（按下+松开）仍然正常。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MouseReportKind {
+    Press,
+    Motion,
+    Release,
+}
+
+/// 按 xterm 协议编码一次鼠标上报，对应原版 `Vt102Emulation::sendMouseEvent`
+/// 加各调用点的 `cb` 组装。
+///
+/// `button`：0/1/2 左/中/右，滚轮 64/65。`x`/`y` 是 1 起的单元格坐标。
+/// 程序未开启鼠标上报时返回 `None`。
+fn encode_mouse_report(
+    mode: TermMode,
+    button: u8,
+    kind: MouseReportKind,
+    x: u16,
+    y: u16,
+    mods: KeyModifiers,
+) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+    // 只有 1002/1003 才把移动标记为 motion（原版 sendMouseEvent 同）。
+    let motion =
+        kind == MouseReportKind::Motion && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION);
+    if mode.contains(TermMode::SGR_MOUSE) {
+        // 1006：松开用 'm' 结尾，按钮号保持原值（原版 sendMouseEvent：
+        // 只有非 1006 才把松开改写成 3）。
+        let mut cb = button;
+        if motion {
+            cb += 32;
+        }
+        let end = if kind == MouseReportKind::Release { 'm' } else { 'M' };
+        Some(format!("\x1b[<{};{};{}{}", cb, x, y, end).into_bytes())
+    } else {
+        // X10 兼容编码：松开一律是 3；移动在按钮号上加 32。
+        let mut cb = match kind {
+            MouseReportKind::Press | MouseReportKind::Motion => button,
+            MouseReportKind::Release => 3,
+        };
+        if motion {
+            cb += 32;
+        }
+        if mods.shift { cb |= 4; }
+        if mods.meta { cb |= 8; }
+        if mods.control { cb |= 16; }
+        // X10 坐标只有 5 位有效位（原版 `cx <= 223 && cy <= 223` 才发送）；
+        // SGR 没有这个限制。
+        if x > 223 || y > 223 {
+            return None;
+        }
+        Some(vec![
+            0x1b,
+            b'[',
+            b'M',
+            cb + 32,
+            (x + 32) as u8,
+            (y + 32) as u8,
+        ])
+    }
+}
+
 /// 自动关闭时，退出终端在窗口中的收尾方式（原版 `closeSplit` 分支）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitDisposition {
@@ -2124,7 +2193,13 @@ impl Terminal {
         (point, side)
     }
 
-    fn mouse_report(&mut self, position: Point<Pixels>, button: u8, press: bool, mods: KeyModifiers) {
+    fn mouse_report(
+        &mut self,
+        position: Point<Pixels>,
+        button: u8,
+        kind: MouseReportKind,
+        mods: KeyModifiers,
+    ) {
         let mode = self.term.mode();
         if !mode.intersects(TermMode::MOUSE_MODE) {
             return;
@@ -2133,17 +2208,9 @@ impl Terminal {
         let vp = self::term_viewport_row(&self.term, point).unwrap_or(0);
         let x = point.column.0 as u16 + 1;
         let y = vp as u16 + 1;
-        let bytes = if mode.contains(TermMode::SGR_MOUSE) {
-            let cb = if !press { button + 3 } else { button };
-            format!("\x1b[<{};{};{}{}", cb, x, y, if press { 'M' } else { 'm' }).into_bytes()
-        } else {
-            let mut cb = if !press { button + 3 } else { button };
-            if mods.shift { cb |= 4; }
-            if mods.meta { cb |= 8; }
-            if mods.control { cb |= 16; }
-            format!("\x1b[M{}{}{}", (cb + 32) as u8 as char, (x + 32) as u8 as char, (y + 32) as u8 as char).into_bytes()
-        };
-        self.write(&bytes);
+        if let Some(bytes) = encode_mouse_report(*mode, button, kind, x, y, mods) {
+            self.write(&bytes);
+        }
     }
 
     /// 备用屏幕没有回滚区：原版 `TerminalDisplay::wheelEvent` 模拟 Up/Down
@@ -2169,18 +2236,16 @@ impl Terminal {
         let x = point.column.0 as u16 + 1;
         let y = vp as u16 + 1;
         let cb = if up { 64 } else { 65 };
-        let bytes = if self.term.mode().contains(TermMode::SGR_MOUSE) {
-            format!("\x1b[<{};{};{}M", cb, x, y).into_bytes()
-        } else {
-            format!(
-                "\x1b[M{}{}{}",
-                (cb + 32) as u8 as char,
-                (x + 32) as u8 as char,
-                (y + 32) as u8 as char
-            )
-            .into_bytes()
-        };
-        self.write(&bytes);
+        if let Some(bytes) = encode_mouse_report(
+            *self.term.mode(),
+            cb,
+            MouseReportKind::Press,
+            x,
+            y,
+            KeyModifiers::default(),
+        ) {
+            self.write(&bytes);
+        }
     }
 
     fn action(&self, action: TerminalAction, window: &mut Window, cx: &mut App) {
@@ -3385,7 +3450,7 @@ impl Render for Terminal {
                 // 原版 TerminalDisplay：程序请求鼠标上报且未按 Shift 时把左键
                 // 交给程序；Shift 强制恢复本地选区。
                 if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-                    this.mouse_report(event.position, 0, true, mods);
+                    this.mouse_report(event.position, 0, MouseReportKind::Press, mods);
                     return;
                 }
                 let (point, side) = this.cell_from_position(event.position);
@@ -3418,7 +3483,7 @@ impl Render for Terminal {
                 // 原版 TerminalDisplay::mousePressEvent：`_mouseMarks || Shift`
                 // 时发 `configureRequest` 弹菜单，否则把右键上报给程序。
                 if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-                    this.mouse_report(event.position, 2, true, mods);
+                    this.mouse_report(event.position, 2, MouseReportKind::Press, mods);
                     cx.notify();
                     return;
                 }
@@ -3449,7 +3514,7 @@ impl Render for Terminal {
                     // Shift 在原版里临时屏蔽鼠标上报（用于本地选词）；
                     // 选区拖拽开始后也不再上报，避免程序收到无配对的移动事件。
                     if !event.modifiers.shift && !this.selecting {
-                        this.mouse_report(event.position, btn, true, mods);
+                        this.mouse_report(event.position, btn, MouseReportKind::Motion, mods);
                     }
                 }
                 if this.selecting {
@@ -3470,7 +3535,7 @@ impl Render for Terminal {
                 // 选区拖拽（Shift 强制本地选词）没有向程序发过 press，
                 // 也就不能发孤立的 release。
                 if !this.selecting {
-                    this.mouse_report(event.position, 0, false, mods);
+                    this.mouse_report(event.position, 0, MouseReportKind::Release, mods);
                 }
                 if this.selecting {
                     this.selecting = false;
@@ -3490,7 +3555,7 @@ impl Render for Terminal {
                 // 只有右键被上报给程序时才发 release（Shift 弹菜单时程序
                 // 没收到 press，也不能收到孤立的 release）。
                 if this.term.mode().intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
-                    this.mouse_report(event.position, 2, false, mods);
+                    this.mouse_report(event.position, 2, MouseReportKind::Release, mods);
                 }
             }))
             .on_scroll(cx.listener(|this, event: &gpui_kit::ScrollEvent, window, cx| {
@@ -3703,6 +3768,115 @@ mod exit_policy_tests {
         assert_eq!(
             ExitPolicy::new(true).feedback("Terminal", None),
             ExitFeedback::Hint(crate::t!("按任意键退出"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod mouse_report_tests {
+    use super::{MouseReportKind, encode_mouse_report};
+    use crate::keys::Modifiers;
+    use alacritty_terminal::term::TermMode;
+
+    fn mode(bits: &[TermMode]) -> TermMode {
+        bits.iter().fold(TermMode::empty(), |acc, bit| acc | *bit)
+    }
+
+    #[test]
+    fn sgr_motion_carries_the_xterm_motion_bit() {
+        // 1002 按钮事件跟踪 + 1006：移动必须是 button+32。修复前移动被编码成
+        // 新的按下，herdr 等 TUI 会把拖拽当成连点，拖拽选择完全失效。
+        let m = mode(&[TermMode::MOUSE_DRAG, TermMode::SGR_MOUSE]);
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Press, 10, 5, Modifiers::default())
+                .unwrap(),
+            b"\x1b[<0;10;5M"
+        );
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Motion, 10, 5, Modifiers::default())
+                .unwrap(),
+            b"\x1b[<32;10;5M"
+        );
+        // 1006 松开：按钮号保持原值、以 'm' 结尾（原版 sendMouseEvent）。
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Release, 10, 5, Modifiers::default())
+                .unwrap(),
+            b"\x1b[<0;10;5m"
+        );
+        assert_eq!(
+            encode_mouse_report(m, 1, MouseReportKind::Release, 10, 5, Modifiers::default())
+                .unwrap(),
+            b"\x1b[<1;10;5m"
+        );
+    }
+
+    #[test]
+    fn x10_motion_and_release_match_original() {
+        let m = mode(&[TermMode::MOUSE_DRAG]);
+        // X10：首字节 = cb + 32；坐标也是 +32（1,1 → '!'）。
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Press, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M !!"
+        );
+        // 移动 = (0 + 32) + 32 = 64 = '@'。
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Motion, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M@!!"
+        );
+        // 松开一律编码为 3，与按的是哪个键无关。
+        assert_eq!(
+            encode_mouse_report(m, 2, MouseReportKind::Release, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M#!!"
+        );
+    }
+
+    #[test]
+    fn motion_bit_requires_button_event_tracking() {
+        // 只开 1000（按下/松开）时没有 motion 语义：保持原版行为不加 32。
+        let m = mode(&[TermMode::MOUSE_REPORT_CLICK]);
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Motion, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M !!"
+        );
+        // 1003（任意移动）同样算 motion。
+        let m = mode(&[TermMode::MOUSE_MOTION]);
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Motion, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M@!!"
+        );
+    }
+
+    #[test]
+    fn x10_modifiers_and_wheel_match_original() {
+        let m = mode(&[TermMode::MOUSE_DRAG]);
+        // Shift 加 4，Ctrl 加 16（X10 路径）。
+        let shift = Modifiers { shift: true, ..Modifiers::default() };
+        assert_eq!(
+            encode_mouse_report(m, 0, MouseReportKind::Press, 1, 1, shift).unwrap(),
+            b"\x1b[M$!!"
+        );
+        // 滚轮 64/65：首字节 64+32 = 96 = '`'。
+        assert_eq!(
+            encode_mouse_report(m, 64, MouseReportKind::Press, 1, 1, Modifiers::default())
+                .unwrap(),
+            b"\x1b[M`!!"
+        );
+        // 未开启鼠标上报时不产生任何字节。
+        assert!(
+            encode_mouse_report(
+                TermMode::empty(),
+                0,
+                MouseReportKind::Press,
+                1,
+                1,
+                Modifiers::default()
+            )
+            .is_none()
         );
     }
 }
