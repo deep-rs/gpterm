@@ -2326,17 +2326,23 @@ impl MainWindow {
             .tabs
             .iter()
             .map(|tab| {
-                let item = TabItem::new(tab.title.clone());
+                // 插件标签不可关闭：不显示关闭钮（所有关闭入口也已在
+                // request_close_tab 统一拦截）。
+                let mut item = TabItem::new(tab.title.clone()).closable(tab.is_closable());
                 if tab
                     .plugin
                     .as_ref()
                     .is_some_and(|plugin| plugin.plugin_id == HERDR_PLUGIN_ID)
                 {
-                    // 官方 herdr 图标（安装在 hicolor 主题下）。
-                    item.icon(DtkIcon::from_theme("herdr-app"))
-                } else {
-                    item
+                    // 官方 herdr 图标（安装在 hicolor 主题下）：比 DTK 默认
+                    // 14px 略大，并与标题作为一个整体居中，避免短标题时图标
+                    // 与文字之间留下大片空白。
+                    item = item
+                        .icon(DtkIcon::from_theme("herdr-app"))
+                        .icon_size(18.0)
+                        .icon_inline(true);
                 }
+                item
             })
             .collect();
         let selected = self.active_tab.min(self.tabs.len().saturating_sub(1));
