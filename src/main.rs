@@ -131,6 +131,10 @@ pub(crate) fn base_window_options(
     };
     WindowOptions {
         window_bounds,
+        // X11 的 WM_CLASS（Wayland 的 app_id）。任务栏靠它把窗口归到已驻留的
+        // 应用图标下；不设置时窗口没有 WM_CLASS，会被当成另一个应用“新起”
+        // 一个图标，而不是并到原图标上。
+        app_id: Some("gpterm".to_string()),
         titlebar: Some(TitlebarOptions {
             title: Some(SharedString::from(crate::t!("gpterm"))),
             appears_transparent: true,

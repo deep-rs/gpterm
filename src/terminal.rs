@@ -1115,6 +1115,11 @@ pub struct Terminal {
     /// 上一次渲染时闪烁是否在计时（有焦点且开启闪烁）；后台任务据此决定是否重绘。
     blink_active: bool,
     blink_task: Task<()>,
+    /// 最近一次观察到的光标位置（viewport 行, 列），用于判断是否需要把
+    /// 输入法候选窗位置推给平台。GPUI 只在窗口获得焦点、创建 XIM IC 时
+    /// 读一次位置，之后不会跟随光标；`None` 表示当前没有可用的记录
+    /// （失焦/光标不可见），下次聚焦要重新推送。
+    ime_spot: Option<(usize, usize)>,
     focus_subscriptions: Vec<gpui_kit::Subscription>,
     /// 触控板像素滚动的行累加器，凑满一行才滚动，避免每次事件抖动。
     scroll_accum: f32,
@@ -1320,6 +1325,7 @@ impl Terminal {
             term_config,
             blink_anchor: Instant::now(),
             blink_active: false,
+            ime_spot: None,
             blink_task: Task::ready(()),
             focus_subscriptions: Vec::new(),
             scroll_accum: 0.0,
@@ -3148,6 +3154,24 @@ impl EntityInputHandler for Terminal {
     }
 }
 
+impl Terminal {
+    /// 延后补推输入法候选窗位置。
+    ///
+    /// XIM 的输入上下文（IC）在窗口获得焦点时异步创建：创建完成前发
+    /// `SetIcValues` 会被服务器拒绝，并让后续 XIM 请求/应答错位（输入法
+    /// 从此失效）。等一小段时间、IC 建好后再推首个位置。
+    fn schedule_ime_settle_push(&self, window: &mut Window, cx: &mut Context<Self>) {
+        const IME_IC_SETTLE: Duration = Duration::from_millis(300);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(IME_IC_SETTLE).await;
+            let _ = this.update_in(cx, |_, window, _| {
+                window.invalidate_character_coordinates();
+            });
+        })
+        .detach();
+    }
+}
+
 impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let face = Self::terminal_font(&self.settings.font);
@@ -3211,6 +3235,30 @@ impl Render for Terminal {
             Some(_) => cursor_kind >= 0 && (!blinking || !focused || blink_visible),
             None => false,
         };
+        // 输入法候选窗要贴着终端光标。GPUI 只在窗口获得焦点、创建 XIM IC 时
+        // 读一次位置（`get_ime_area`），之后不会跟随光标；位置变了必须由应用
+        // 主动 `invalidate_character_coordinates`。这里只记录“需要推送”，
+        // 真正调用放在 canvas paint 里：那时本帧的 InputHandler 刚注册完，
+        // 平台下一帧回调一定能拿到它（首次聚焦时上一帧还没有 handler）。
+        let ime_push = match cursor {
+            Some((row, col, _)) if focused => {
+                let spot = (row, col.0);
+                let first = self.ime_spot.is_none();
+                let changed = !first && self.ime_spot != Some(spot);
+                self.ime_spot = Some(spot);
+                if first {
+                    // 刚获得焦点时 IC 还在异步创建，立刻推送会被 XIM 服务器
+                    // 拒绝，所以首个位置延后补推（见 `schedule_ime_settle_push`）。
+                    self.schedule_ime_settle_push(window, cx);
+                }
+                changed
+            }
+            _ => {
+                // 失焦或光标不在视口内：清掉记录，下次聚焦时重新推送。
+                self.ime_spot = None;
+                false
+            }
+        };
         let cursor_color = self.scheme.cursor.hsla();
         let weak = cx.weak_entity();
         // IME：GPUI 把 XIM/输入法的提交文本交给当前帧注册的 InputHandler。
@@ -3232,6 +3280,9 @@ impl Render for Terminal {
                     ElementInputHandler::new(bounds, ime_entity.clone()),
                     cx,
                 );
+                if ime_push {
+                    window.invalidate_character_coordinates();
+                }
                 // 背景由外层 root div 的 `.bg(background)` 负责：canvas 里再铺
                 // 一层同色会让半透明背景叠加两次（不透明度越叠越深）。
                 // 原版 drawTextFragment 先画光标再画字符（块光标下字符仍以

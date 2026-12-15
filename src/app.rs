@@ -8316,8 +8316,7 @@ impl Render for MainWindow {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _window, _cx| {
                 this.split_drag = None;
-            }))
-            .child(titlebar);
+            }));
         // 终端右键菜单展开时本层不能裁切：菜单比终端区高时允许盖到标题栏。
         let any_context_menu = self
             .tabs
@@ -8341,7 +8340,15 @@ impl Render for MainWindow {
         if self.plugin_panel.is_some() {
             content = content.child(self.render_plugin_panel(window, cx));
         }
-        root = root.child(content);
+        // 原版雷神窗的 TitleBar 是在 TermWidgetPage 之后加进布局的
+        // （`QuakeWindow::initTitleBar` → `m_centralLayout->addWidget(m_titleBar)`），
+        // 所以标签条在窗口下沿；雷神窗贴着屏幕顶部，整体看起来像“倒过来”的窗口。
+        // 普通窗口仍然是标题栏在上。
+        if self.quake_mode {
+            root = root.child(content).child(titlebar);
+        } else {
+            root = root.child(titlebar).child(content);
+        }
         if self.menu_open {
             // Transparent full-window scrim behind the popup: it swallows
             // every pointer event so the terminal/dialogs underneath never
