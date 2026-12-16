@@ -1866,4 +1866,36 @@ mod theme_compat_tests {
         assert!(text.contains("[Other]"));
         assert!(text.contains("keep=1"));
     }
+
+    #[test]
+    fn wininfo_missing_file_reads_defaults_and_first_save_creates_it() {
+        // scratch 会删掉同名文件：模拟首次运行（还没有 wininfo-config.conf）。
+        let path = scratch("wininfo-missing.conf");
+        assert!(!path.exists());
+
+        // 文件不存在：普通窗口用默认尺寸，雷神高度无值（调用方按屏高 1/3）。
+        let state = WindowState::load_from(&path);
+        assert_eq!(state.width, 1000.0);
+        assert_eq!(state.height, 600.0);
+        assert_eq!(WindowState::load_quake_height_from(&path), None);
+
+        // 首次保存普通窗口几何：创建文件并可读回。
+        WindowState {
+            width: 1200.0,
+            height: 800.0,
+            ..state
+        }
+        .save_to(&path);
+        assert!(path.exists(), "首次保存应创建文件");
+        let reloaded = WindowState::load_from(&path);
+        assert_eq!(reloaded.width, 1200.0);
+        assert_eq!(reloaded.height, 800.0);
+
+        // 之后保存雷神高度：追加到同一文件，且不破坏普通窗口几何。
+        WindowState::save_quake_height_to(333.0, &path);
+        assert_eq!(WindowState::load_quake_height_from(&path), Some(333.0));
+        let reloaded = WindowState::load_from(&path);
+        assert_eq!(reloaded.width, 1200.0);
+        assert_eq!(reloaded.height, 800.0);
+    }
 }
