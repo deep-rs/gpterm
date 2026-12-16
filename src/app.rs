@@ -35,7 +35,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle,
     FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, SharedString, Styled, WeakEntity, Window, div, hsla, px,
+    Point, SharedString, Styled, Task, WeakEntity, Window, div, hsla, px,
 };
 use gpui_kit::Focusable;
 use herdr_plugin::download::Fetcher;
@@ -44,7 +44,7 @@ use herdr_plugin::{AgentSummary, State, format_title};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 原版 `MAXWIDGETCOUNT`（src/main/windowsmanager.h）：达到上限后右键菜单
 /// 的新建标签页/分屏项置灰。原版是跨窗口全局计数，这里按窗口内终端数近似。
@@ -233,6 +233,21 @@ fn split_ratio_from_drag(start_ratio: f32, delta: f32, span: f32) -> f32 {
 
 /// 分屏两侧最小可见像素（原版 QSplitter 由子控件 minimumSize 约束）。
 const SPLIT_MIN_PANE_PX: f32 = 40.0;
+
+/// 雷神抽屉动画：原版对窗口高度做线性动画（1 ↔ 雷神高度），
+/// 展开是 `topToBottomAnimation`，收起是 `bottomToTopAnimation`。
+struct QuakeAnim {
+    started: Instant,
+    from: f32,
+    to: f32,
+    duration: Duration,
+    /// 收起动画结束后最小化窗口（原版动画 finished 后 `hide()`）。
+    hide_when_done: bool,
+    /// 动画期间钉住的终端内容高度：窗口变矮只做裁切，不重排终端
+    /// （原版 `currentPage()->setMinimumHeight(page 高度)`，避免动画时
+    /// 终端反复改尺寸、给 shell 刷一串 SIGWINCH）。
+    pin_content: f32,
+}
 
 #[derive(Clone, Copy)]
 struct PopupMenuState {
@@ -718,6 +733,18 @@ pub struct MainWindow {
     quake_mode: bool,
     /// 失焦隐藏轮询用：窗口本轮是否曾经处于激活态（避免创建/恢复瞬间误隐藏）。
     quake_was_active: bool,
+    /// 雷神抽屉动画的进行状态（原版 `topToBottomAnimation` /
+    /// `bottomToTopAnimation`）：窗口高度在 1 与雷神高度之间线性变化。
+    quake_anim: Option<QuakeAnim>,
+    /// 动画结束后仍保留的内容钉住高度（窗口隐藏时保持，展开时清掉）：
+    /// 收起动画的最后一帧窗口高度是 0，不钉住的话终端会被缩成 2 行、
+    /// 给 shell 发一次假的 SIGWINCH。
+    quake_pin_content: Option<f32>,
+    /// 上一次尝试纠正的雷神窗原点：窗管把窗口摆到别处后重钉一次，
+    /// 同一个错误位置只尝试一次（见 render）。
+    quake_origin_fix: Option<Point<Pixels>>,
+    /// 驱动 `quake_anim` 的任务；重新开始时丢弃旧任务即取消它。
+    quake_anim_task: Option<Task<()>>,
     /// Windowed geometry kept while maximized, so it is what gets persisted
     /// when the user closes a maximized window.
     restore_bounds: Option<gpui_kit::Bounds<gpui_kit::Pixels>>,
@@ -1160,6 +1187,10 @@ impl MainWindow {
             mode,
             quake_mode,
             quake_was_active: false,
+            quake_anim: None,
+            quake_anim_task: None,
+            quake_pin_content: None,
+            quake_origin_fix: None,
             restore_bounds: None,
             split_drag: None,
             menu_open: false,
@@ -1302,7 +1333,102 @@ impl MainWindow {
     fn hide_quake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::quake::save_height(window);
         cx.global_mut::<crate::quake::QuakeState>().hidden = true;
-        window.minimize_window();
+        // 原版 hideQuakeWindow：先播收起动画，动画结束才隐藏窗口。
+        self.start_quake_hide(window, cx);
+    }
+
+    /// 展开雷神抽屉（原版 `topToBottomAnimation`）：高度从 1 长到雷神高度。
+    pub fn start_quake_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (bounds, _) = crate::quake::geometry(cx);
+        let target = bounds.size.height.as_f32().max(1.0);
+        self.begin_quake_animation(window, cx, 1.0, target, target, false);
+    }
+
+    /// 收起雷神抽屉（原版 `bottomToTopAnimation`）：高度缩到 0 后隐藏窗口。
+    pub fn start_quake_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = window.bounds().size.height.as_f32();
+        self.begin_quake_animation(window, cx, current, 0.0, current, true);
+    }
+
+    fn begin_quake_animation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        from: f32,
+        to: f32,
+        pin_height: f32,
+        hide_when_done: bool,
+    ) {
+        let bounds = window.bounds();
+        let tab_height = dtk_gpui::widgets::titlebar_height_for(cx.dtk_theme().size_mode());
+        // 动画期间窗管最小高度要放宽（原版 `setMinimumHeight(0)`），否则窗口
+        // 从 1px 长高或缩回 1px 都会被 WM_NORMAL_HINTS 挡住。
+        crate::quake::set_animation_size_hints(window, cx, true);
+        window.resize(gpui_kit::size(bounds.size.width, px(from)));
+        self.quake_pin_content = None;
+        self.quake_anim = Some(QuakeAnim {
+            started: Instant::now(),
+            from,
+            to,
+            duration: crate::quake::animation_duration(
+                self.settings.quake_animation_duration.max(0) as u32,
+                cx,
+                from.max(to),
+            ),
+            hide_when_done,
+            pin_content: (pin_height - tab_height as f32).max(1.0),
+        });
+        // 窗口高低的插值不能放在 render 里（gpui 的窗口方法只能在本帧的
+        // layout/prepaint/paint 阶段调用），用一个 16ms 步进的动画任务推进。
+        // 重新赋值会丢弃旧任务（Task 丢弃即取消），避免两次动画叠加。
+        self.quake_anim_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let Ok(done) =
+                    this.update_in(cx, |this, window, cx| this.step_quake_animation(window, cx))
+                else {
+                    break;
+                };
+                if done {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// 推进一帧抽屉动画：按已过时间线性插值窗口高度（原版 QPropertyAnimation
+    /// 用 Linear 缓动），结束后恢复正常尺寸提示，收起动画则隐藏窗口。
+    /// 返回动画是否已经结束。
+    fn step_quake_animation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(anim) = self.quake_anim.as_ref() else {
+            return true;
+        };
+        let progress = (anim.started.elapsed().as_secs_f32()
+            / anim.duration.as_secs_f32().max(f32::EPSILON))
+        .min(1.0);
+        let height = anim.from + (anim.to - anim.from) * progress;
+        let width = window.bounds().size.width;
+        window.resize(gpui_kit::size(width, px(height)));
+        if progress < 1.0 {
+            // 每帧重写一次放宽后的提示：映射后的 apply_height_limit 可能把
+            // 最小高度写回 185，下一帧再被它挡住动画就断了。
+            crate::quake::set_animation_size_hints(window, cx, true);
+            return false;
+        }
+        let anim = self.quake_anim.take().expect("checked above");
+        crate::quake::set_animation_size_hints(window, cx, false);
+        if anim.hide_when_done {
+            // 保持钉住到下次展开：最小化前后可能还有一帧窗口高度是 0。
+            self.quake_pin_content = Some(anim.pin_content);
+            window.minimize_window();
+            // 隐藏后恢复完整高度：退出时保存的雷神高度才是正常值。
+            let (bounds, _) = crate::quake::geometry(cx);
+            window.resize(gpui_kit::size(width, bounds.size.height));
+        }
+        cx.notify();
+        true
     }
 
     /// 接管从其他窗口拖出的标签：终端实体本身可跨窗口复用（GPUI 实体是
@@ -2087,7 +2213,9 @@ impl MainWindow {
         let handle = self.window_handle;
         // 拖出标签关原窗（原版 `m_IfUseLastSize=false`）与半屏/最大化启动的
         // 窗口都不写几何；最大化/全屏时写最大化前的还原尺寸。
-        let enabled = save_geometry && self.mode.persists_geometry();
+        // 雷神窗的尺寸归 `quake_window_height` 管（原版 QuakeWindow::
+        // saveWindowSize），不能把抽屉的宽高写进普通窗口的 window_*。
+        let enabled = save_geometry && self.mode.persists_geometry() && !self.quake_mode;
         let stretched = self.maximized || self.fullscreen;
         let restore_bounds = if stretched { self.restore_bounds } else { None };
         cx.defer(move |cx| {
@@ -8065,6 +8193,20 @@ fn click_event_position(event: &gpui_kit::ClickEvent) -> Option<Point<Pixels>> {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.quake_mode {
+            // 窗管是在窗口映射之后才摆放的，创建/显示时立即发出的 configure
+            // 与置顶请求经常早于它生效（KWin 会把雷神窗摆到屏幕中间）。
+            // 发现原点和期望不符时再钉一次；同一个错误位置只试一次，避免和
+            // 窗管来回拉锯。
+            let origin = window.bounds().origin;
+            let expected = Point::new(px(0.0), px(0.0));
+            if origin != expected && self.quake_origin_fix != Some(origin) {
+                self.quake_origin_fix = Some(origin);
+                crate::quake::place_at_origin(window);
+                crate::quake::apply_height_limit(window, cx);
+                crate::quake::set_always_on_top(window);
+            }
+        }
         let p = cx.dtk_palette().clone();
         // 原版窗口特效：不透明度只在特效开启时生效；窗口透明/背景模糊由
         // mainwindow.cpp 的 setEnableBlurWindow + setTermOpacity 驱动。
@@ -8339,6 +8481,16 @@ impl Render for MainWindow {
         }
         if self.plugin_panel.is_some() {
             content = content.child(self.render_plugin_panel(window, cx));
+        }
+        if let Some(pin) = self
+            .quake_anim
+            .as_ref()
+            .map(|anim| anim.pin_content)
+            .or(self.quake_pin_content)
+        {
+            // 动画期间钉住内容高度：窗口变矮只裁切，终端不重排、PTY 不变尺寸
+            // （原版 `currentPage()->setMinimumHeight(page 高度)`）。
+            content = content.min_h(px(pin));
         }
         // 原版雷神窗的 TitleBar 是在 TermWidgetPage 之后加进布局的
         // （`QuakeWindow::initTitleBar` → `m_centralLayout->addWidget(m_titleBar)`），

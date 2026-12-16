@@ -295,21 +295,42 @@ fn open_quake_window(
             if hidden {
                 // 原版：不可见 → show + 动画 + activateWindow。
                 cx.global_mut::<quake::QuakeState>().hidden = false;
-                let _ = handle.update(cx, |_, window, _| {
-                    window.activate_window();
-                    quake::place_at_origin(window);
+                let _ = handle.update(cx, |view, window, cx| {
+                    let Ok(main) = view.downcast::<app::MainWindow>() else {
+                        return;
+                    };
+                    let _ = main.update(cx, |main, cx| {
+                        window.activate_window();
+                        // 窗管恢复窗口是异步的，位置放在下一帧再钉一次，避免被
+                        // 它恢复的位置覆盖（雷神窗必须贴屏幕顶部）。
+                        window.defer(cx, |window, _| {
+                            quake::place_at_origin(window);
+                            quake::set_always_on_top(window);
+                        });
+                        main.start_quake_show(window, cx);
+                    });
                 });
             } else if !active {
                 // 原版：可见但未激活 → 只激活并聚焦当前页。
-                let _ = handle.update(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, cx| {
                     window.activate_window();
-                    quake::place_at_origin(window);
+                    window.defer(cx, |window, _| {
+                        quake::place_at_origin(window);
+                        quake::set_always_on_top(window);
+                    });
                 });
             } else {
                 // 原版：可见且已激活 → hideQuakeWindow（动画后 hide）。
-                let _ = handle.update(cx, |_, window, _| quake::save_height(window));
+                let _ = handle.update(cx, |view, window, cx| {
+                    let Ok(main) = view.downcast::<app::MainWindow>() else {
+                        return;
+                    };
+                    let _ = main.update(cx, |main, cx| {
+                        quake::save_height(window);
+                        main.start_quake_hide(window, cx);
+                    });
+                });
                 cx.global_mut::<quake::QuakeState>().hidden = true;
-                let _ = handle.update(cx, |_, window, _| window.minimize_window());
             }
             return;
         }
@@ -331,7 +352,7 @@ fn open_quake_window(
                 state.handle = Some(handle.into());
                 state.hidden = false;
             });
-            let _ = handle.update(cx, |_, window, cx| {
+            let _ = handle.update(cx, |main, window, cx| {
                 window.defer(cx, |window, cx| {
                     // 窗口映射后再设置 WM 状态/位置，避免窗管忽略创建前的请求。
                     quake::place_at_origin(window);
@@ -339,6 +360,8 @@ fn open_quake_window(
                     quake::set_always_on_top(window);
                     window.activate_window();
                 });
+                // 首次显示同样是从上到下的抽屉动画（原版 runQuakeWindow）。
+                main.start_quake_show(window, cx);
             });
         }
         Err(error) => eprintln!(
