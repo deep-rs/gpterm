@@ -300,6 +300,12 @@ pub const GROUPS: &[Group] = &[
                         "雷神窗口动画速度",
                         RowKind::QuakeSlider,
                     ),
+                    // gpterm 扩展（原版没有）：退出时保留现场，启动时恢复。
+                    row(
+                        "advanced.window.restore_session",
+                        "启动时恢复上次的标签页与分屏",
+                        RowKind::Checkbox,
+                    ),
                 ],
             },
             Subgroup {
@@ -337,6 +343,11 @@ pub const GROUPS: &[Group] = &[
         ],
     },
 ];
+
+/// gpterm 在原版 default-config.json 之外追加的设置键。覆盖测试只放行这些
+/// 键，其余仍与原版严格一一对应；新增扩展项时在这里登记。
+#[cfg(test)]
+pub const EXTENSION_KEYS: &[&str] = &["advanced.window.restore_session"];
 
 /// 原版 `advanced.window.use_on_starting` 的 combobox items（settings.cpp）：
 /// keys 与中文 values 一一对应。
@@ -633,10 +644,11 @@ mod tests {
             .collect();
         missing.sort();
         assert!(missing.is_empty(), "界面缺少设置项: {missing:?}");
-        // 反向：界面里不应出现 JSON 没有的键。
+        // 反向：界面里不应出现 JSON 没有的键（gpterm 扩展键除外）。
         let mut extra: Vec<&str> = ui
             .iter()
             .copied()
+            .filter(|key| !EXTENSION_KEYS.contains(key))
             .filter(|key| !keys.iter().any(|k| k == key))
             .collect();
         extra.sort();

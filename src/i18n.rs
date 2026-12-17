@@ -102,6 +102,7 @@ static EN_PAIRS: &[(&str, &str)] = &[
     ("名称长度不得超过32个字符", "The name should be no more than 32 characters"),
     ("名称：", "Name:"),
     ("启动时使用", "Use on starting"),
+    ("启动时恢复上次的标签页与分屏", "Restore tabs and splits on startup"),
     ("启用 Herdr 集成", "Enable Herdr integration"),
     ("命令：", "Command:"),
     ("在双击选择中包含特殊字符", "Include special character(s) in double click selections"),

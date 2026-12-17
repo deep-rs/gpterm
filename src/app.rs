@@ -6192,6 +6192,7 @@ impl MainWindow {
             "advanced.window.auto_hide_raytheon_window" => {
                 self.settings.window_auto_hide_raytheon
             }
+            "advanced.window.restore_session" => self.settings.restore_session,
             "advanced.shell.enable_ctrl_flow" => self.settings.enable_ctrl_flow,
             "advanced.debuginfod.enable_debuginfod" => self.settings.enable_debuginfod,
             _ => false,
@@ -6224,6 +6225,9 @@ impl MainWindow {
                     }
                     "advanced.window.auto_hide_raytheon_window" => {
                         this.settings.window_auto_hide_raytheon = *checked
+                    }
+                    "advanced.window.restore_session" => {
+                        this.settings.restore_session = *checked
                     }
                     "advanced.shell.enable_ctrl_flow" => {
                         this.settings.enable_ctrl_flow = *checked
