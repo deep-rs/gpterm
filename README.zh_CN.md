@@ -19,6 +19,8 @@ DConfig 应用 id：`org.velaos.term`。
 - 远程管理、自定义命令与右侧插件面板；
 - D-Bus 单实例与参数转发、`dsg-terminal-exec://` 协议；
 - 雷神（quake）窗口、窗口模式与几何持久化；
+- 会话恢复：退出时记住标签、分屏布局与每个窗格的当前目录，下次启动自动恢复
+  （`advanced.window/restore_session=false` 可关闭）；
 - 中英文 UI/CLI（默认中文）；
 - 可选 herdr 集成：静态链接的 `crates/herdr-plugin`，设置开关启用后追加一个
   不可关闭的 herdr 标签，详见 [docs/herdr-integration.md](docs/herdr-integration.md)。
@@ -90,6 +92,7 @@ src/
   fonts.rs          字体规则与度量
   i18n.rs           中英对照表与 locale 探测
   window.rs         窗口模式与几何持久化
+  session.rs        会话现场恢复（标签/分屏/窗格目录）
   titles.rs         标签标题占位符展开
   integration.rs    herdr 集成配置与状态
   single_instance.rs DBus 单实例/参数转发

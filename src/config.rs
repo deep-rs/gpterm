@@ -187,6 +187,9 @@ pub struct Settings {
     /// 原版 `advanced.window.quake_window_animation_duration`：存的是
     /// valslider 的档位（2..=9），实际时长 = 档位 × step(50ms)。
     pub quake_animation_duration: i32,
+    /// `advanced.window.restore_session`：下次启动恢复上次退出时的
+    /// 标签/分屏/目录现场（本仓新增，原版没有）。
+    pub restore_session: bool,
     // advanced.shell
     pub shell: String,
     /// 原版 `advanced.shell.enable_ctrl_flow`：勾选表示禁用 Ctrl+S/Ctrl+Q
@@ -218,6 +221,7 @@ pub mod defaults {
     pub const WINDOW_USE_ON_STARTING: &str = crate::window::WindowMode::SETTING_DEFAULT;
     pub const WINDOW_AUTO_HIDE_RAYTHEON: bool = false;
     pub const QUAKE_ANIMATION_DURATION: i32 = 9;
+    pub const RESTORE_SESSION: bool = true;
     pub const SHELL: &str = "$SHELL";
     pub const ENABLE_CTRL_FLOW: bool = false;
     pub const ENABLE_DEBUGINFOD: bool = true;
@@ -410,6 +414,11 @@ impl Settings {
                 defaults::QUAKE_ANIMATION_DURATION,
             )
             .clamp(2, 9),
+            restore_session: boolean(
+                "advanced.window",
+                "restore_session",
+                defaults::RESTORE_SESSION,
+            ),
             enable_ctrl_flow: boolean(
                 "advanced.shell",
                 "enable_ctrl_flow",
@@ -476,6 +485,11 @@ impl Settings {
             "advanced.window",
             "quake_window_animation_duration",
             self.quake_animation_duration,
+        );
+        store.set(
+            "advanced.window",
+            "restore_session",
+            self.restore_session,
         );
         store.set("advanced.shell", "default_shell", &self.shell);
         store.set("advanced.shell", "enable_ctrl_flow", self.enable_ctrl_flow);
@@ -1234,6 +1248,8 @@ mod config_compat_tests {
         assert!(settings.opacity_on_ctrl_shift_updown);
         assert!(!settings.window_auto_hide_raytheon);
         assert_eq!(settings.quake_animation_duration, 9);
+        // 现场恢复默认开启（没有配置键时也恢复）。
+        assert!(settings.restore_session);
         assert!(!settings.enable_ctrl_flow);
         assert!(settings.enable_debuginfod);
         assert_eq!(settings.debuginfod_urls, "https://debuginfod.deepin.com");
@@ -1256,6 +1272,7 @@ mod config_compat_tests {
         settings.window_use_on_starting = "window_maximum".to_string();
         settings.window_auto_hide_raytheon = true;
         settings.quake_animation_duration = 4;
+        settings.restore_session = false;
         settings.shell = "/bin/zsh".to_string();
         settings.enable_ctrl_flow = true;
         settings.enable_debuginfod = false;
@@ -1283,6 +1300,7 @@ mod config_compat_tests {
         assert_eq!(reloaded.window_use_on_starting, "window_maximum");
         assert!(reloaded.window_auto_hide_raytheon);
         assert_eq!(reloaded.quake_animation_duration, 4);
+        assert!(!reloaded.restore_session);
         assert_eq!(reloaded.shell, "/bin/zsh");
         assert!(reloaded.enable_ctrl_flow);
         assert!(!reloaded.enable_debuginfod);

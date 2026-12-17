@@ -55,16 +55,21 @@ pub fn normalize_launch_args(mut args: Vec<String>) -> Vec<String> {
         args.push(command);
     }
     // 原版只认 `-w` 与 `--work-directory` 两个精确 token。
-    let has_workdir = args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "-w" | "--work-directory"));
-    if !has_workdir {
+    if !has_explicit_workdir(&args) {
         if let Ok(cwd) = std::env::current_dir() {
             args.push("-w".to_string());
             args.push(cwd.to_string_lossy().into_owned());
         }
     }
     args
+}
+
+/// 用户是否显式指定了工作目录。`normalize_launch_args` 会自动补当前目录，
+/// 因此“要不要用 `workdir`”不能只看解析结果是否为空；会话恢复也用它判断
+/// 这次启动是否被 `-w` 指定了目标。
+pub fn has_explicit_workdir(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "-w" | "--work-directory"))
 }
 
 /// QUrl::fromPercentEncoding 的等价实现（非法 `%` 原样保留，UTF-8 解码）。
@@ -221,5 +226,16 @@ mod tests {
         let args = normalize_launch_args(vec!["-t".to_string(), "x".to_string()]);
         assert!(!args.iter().any(|arg| arg == "-e"));
         assert!(args.iter().any(|arg| arg == "-w"));
+    }
+
+    #[test]
+    fn explicit_workdir_detection_matches_original_tokens() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert!(has_explicit_workdir(&args(&["-w", "/tmp"])));
+        assert!(has_explicit_workdir(&args(&["--work-directory", "/tmp"])));
+        assert!(!has_explicit_workdir(&args(&[])));
+        // 原版只看精确 token：紧凑/等号写法不算，仍会补当前目录。
+        assert!(!has_explicit_workdir(&args(&["-w/tmp"])));
+        assert!(!has_explicit_workdir(&args(&["--work-directory=/tmp"])));
     }
 }

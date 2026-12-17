@@ -21,6 +21,10 @@
 pub struct Cli {
     pub command: Option<Vec<String>>,
     pub workdir: Option<String>,
+    /// `workdir` 是否由用户显式给出：`normalize_launch_args` 会自动补当前
+    /// 目录，会话恢复不能把自动补的目录当成“用户指定了目标”。由 main 在
+    /// 规范化参数之前判定并写入，不属于命令行选项。
+    pub workdir_explicit: bool,
     /// 原版 `-C/--run-script`：在 shell 里执行的脚本串。
     pub script: Option<String>,
     /// 原版 `--keep-open`；`-e` 也会隐含置位（原版 Bug#42864）。

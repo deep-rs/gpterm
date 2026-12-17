@@ -9,6 +9,7 @@ use crate::fonts;
 use crate::integration::{HERDR_PLUGIN_ID, IntegrationSettings, IntegrationStatus};
 use crate::keys;
 use crate::plugins::{self, ItemKind, PanelItem, PanelPage, PluginKind};
+use crate::session;
 use crate::settings_ui::{self, RowKind};
 use crate::shortcuts;
 use crate::terminal::{
@@ -589,6 +590,63 @@ impl SplitNode<Entity<Terminal>> {
     }
 }
 
+/// 把分屏树拍平成会话布局：叶窗格记录当前目录，容器记录方向/比例/选中孩子。
+fn capture_layout<T: Clone>(
+    node: &SplitNode<T>,
+    cwd_of: &mut dyn FnMut(&T) -> String,
+) -> session::Layout {
+    if node.is_pane() {
+        return session::Layout::Pane {
+            cwd: cwd_of(&node.terminal),
+        };
+    }
+    session::Layout::Split {
+        vertical: node.vertical,
+        ratio: node.ratio,
+        active: node.active,
+        children: node
+            .children
+            .iter()
+            .map(|child| capture_layout(child, cwd_of))
+            .collect(),
+    }
+}
+
+/// 由会话布局重建分屏树；`make` 负责为每个窗格创建终端并返回
+/// `(pane_id, 终端)`。布局已经过 `sanitize`，容器至少有两个孩子。
+fn restore_layout<T: Clone>(
+    layout: &session::Layout,
+    make: &mut dyn FnMut(&str) -> (usize, T),
+) -> SplitNode<T> {
+    match layout {
+        session::Layout::Pane { cwd } => {
+            let (pane_id, terminal) = make(cwd);
+            SplitNode::pane(pane_id, terminal)
+        }
+        session::Layout::Split {
+            vertical,
+            ratio,
+            active,
+            children,
+        } => {
+            let mut iter = children.iter();
+            let first = iter.next().expect("sanitized split has children");
+            let mut node = restore_layout(first, make);
+            for child in iter {
+                // split_active 把新孩子挂在当前活动叶上：原版每次分屏都是
+                // [旧, 新] 二分结构，依次分裂即可还原（多于两个孩子时退化为
+                // 左倾树，仍保留全部窗格）。
+                node.split_active(*vertical, restore_layout(child, make));
+            }
+            node.vertical = *vertical;
+            node.ratio = session::clamp_ratio(*ratio);
+            node.active = (*active).min(node.children.len().saturating_sub(1));
+            node.sync_summary();
+            node
+        }
+    }
+}
+
 struct TabState {
     title: String,
     root: SplitNode<Entity<Terminal>>,
@@ -824,21 +882,22 @@ impl MainWindow {
         cli: &Cli,
         settings: Settings,
         scheme: ColorScheme,
-        attach_integrations: bool,
+        initial: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_tabs(cli, settings, scheme, Vec::new(), attach_integrations, window, cx)
+        Self::new_with_tabs(cli, settings, scheme, Vec::new(), initial, window, cx)
     }
 
-    /// 新建窗口；`initial_tabs` 非空时接管这些标签（标签拖出成新窗口，
+    /// 新建窗口；`initial` 表示这是进程启动的第一个窗口（只有它恢复现场、
+    /// 挂载集成）；`initial_tabs` 非空时接管这些标签（标签拖出成新窗口，
     /// 原版 `MainWindow` + `addTabWithTermPage` 复用同一个 `TermWidgetPage`）。
     fn new_with_tabs(
         cli: &Cli,
         mut settings: Settings,
         scheme: ColorScheme,
         initial_tabs: Vec<TabState>,
-        attach_integrations: bool,
+        initial: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1246,7 +1305,20 @@ impl MainWindow {
             remote: false,
         };
         if initial_tabs.is_empty() {
-            this.new_tab_with(launch, window, cx);
+            // 首次启动且命令行没有指定目录/命令时，恢复上次退出的现场；
+            // 没有现场（首次运行、文件损坏）就开一个默认标签。
+            let restore = initial
+                && this.settings.restore_session
+                && !cli.workdir_explicit
+                && cli.command.is_none()
+                && cli.script.is_none()
+                && !cli.keep_open;
+            let restored = restore && this.restore_saved_session(window, cx);
+            if restored {
+                this.focus_active_terminal(window, cx);
+            } else {
+                this.new_tab_with(launch, window, cx);
+            }
         } else {
             this.adopt_tabs(initial_tabs, cx);
             // 原版 `createWindowFromTermPage` 创建窗口后 `show()`：Qt 会把焦点
@@ -1254,7 +1326,7 @@ impl MainWindow {
             this.focus_active_terminal(window, cx);
         }
         // 集成只在首个普通窗口挂载（D4），且由配置开关决定（默认关）。
-        if attach_integrations && this.herdr.enabled {
+        if initial && this.herdr.enabled {
             this.enable_herdr(window, cx);
         }
         // 原版 `initWindowAttribute`：maximum 走
@@ -1279,6 +1351,10 @@ impl MainWindow {
             let last_window = cx.windows().len() <= 1;
             let _ = close_weak.update(cx, |this, cx| {
                 this.save_window_state(window, cx);
+                if last_window {
+                    // 进程即将退出：把标签/分屏/目录现场落盘，下次启动恢复。
+                    this.save_session(cx);
+                }
                 if this.quake_mode {
                     // 原版析构时 WindowsManager 把 m_quakeWindow 置空。
                     cx.global_mut::<crate::quake::QuakeState>().handle = None;
@@ -1548,6 +1624,70 @@ impl MainWindow {
         // 原版 beginAddTab：showPlugin(PLUGIN_TYPE_NONE)。
         self.hide_plugin(false, window, cx);
         self.new_tab_with(LaunchOptions::default(), window, cx);
+    }
+
+    /// 读取上次退出时的现场并重建标签/分屏；没有可恢复内容时返回 false。
+    /// 每个窗格按保存的目录开一个 shell，目录不可用则退回 `$HOME`。
+    fn restore_saved_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(saved_session) = session::Session::load() else {
+            return false;
+        };
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        let mut tabs = Vec::with_capacity(saved_session.tabs.len());
+        for saved in &saved_session.tabs {
+            let root = restore_layout(&saved.layout, &mut |cwd| {
+                let launch = LaunchOptions {
+                    workdir: Some(session::usable_cwd(cwd, &home)),
+                    ..LaunchOptions::default()
+                };
+                let terminal = self.create_terminal(launch, window, cx);
+                (terminal.read(cx).pane_id, terminal)
+            });
+            tabs.push(TabState {
+                title: root.active_terminal().read(cx).display_title(),
+                root,
+                plugin: None,
+            });
+        }
+        if tabs.is_empty() {
+            return false;
+        }
+        self.tabs = tabs;
+        self.active_tab = saved_session.active_tab.min(self.tabs.len() - 1);
+        self.sync_tab_state(cx);
+        true
+    }
+
+    /// 记录现场：标签顺序、选中项、分屏结构与每个窗格的当前目录。
+    /// 插件标签（herdr）不属于用户现场，跳过；雷神窗口不参与。
+    fn save_session(&self, cx: &App) {
+        if self.quake_mode {
+            return;
+        }
+        let mut tabs = Vec::new();
+        let mut active_tab = 0;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if tab.plugin.is_some() {
+                continue;
+            }
+            if index == self.active_tab {
+                active_tab = tabs.len();
+            }
+            tabs.push(session::TabSession {
+                layout: capture_layout(&tab.root, &mut |terminal| {
+                    terminal.read(cx).working_directory()
+                }),
+            });
+        }
+        session::Session { active_tab, tabs }.save();
+    }
+
+    /// 最后一个窗口关闭时（进程即将退出）才写现场：多窗口下不会把先关掉的
+    /// 窗口状态覆盖成半截会话。
+    fn save_session_if_last_window(&self, cx: &App) {
+        if cx.windows().len() <= 1 {
+            self.save_session(cx);
+        }
     }
 
     /// herdr 集成标签在标签列表中的下标。
@@ -2210,6 +2350,9 @@ impl MainWindow {
         if !self.tabs.is_empty() {
             return;
         }
+        // 标签已清空：如果是最后一个窗口，现场也一并清掉（下次启动回到
+        // 默认单标签），不能让上次的标签在“全都退出”后又冒出来。
+        self.save_session_if_last_window(cx);
         let handle = self.window_handle;
         // 拖出标签关原窗（原版 `m_IfUseLastSize=false`）与半屏/最大化启动的
         // 窗口都不写几何；最大化/全屏时写最大化前的还原尺寸。
@@ -3092,7 +3235,11 @@ impl MainWindow {
                 self.dialog = Some(DialogKind::Help);
                 cx.notify();
             }
-            TerminalAction::Quit => cx.quit(),
+            TerminalAction::Quit => {
+                // 直接退出进程不经过窗口关闭回调，现场要在这里先落盘。
+                self.save_session(cx);
+                cx.quit()
+            }
         }
     }
 
@@ -4502,7 +4649,11 @@ impl MainWindow {
                         3 => this.open_settings_dialog(window, cx),
                         5 => this.dialog = Some(DialogKind::Help),
                         6 => this.dialog = Some(DialogKind::About),
-                        7 => cx.quit(),
+                        7 => {
+                            // 同 TerminalAction::Quit：退出前先记录现场。
+                            this.save_session(cx);
+                            cx.quit()
+                        }
                         _ => {}
                     }
                     cx.notify();
@@ -8372,7 +8523,10 @@ impl Render for MainWindow {
             .on_close({
                 let weak = weak.clone();
                 move |window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.save_window_state(window, cx));
+                    let _ = weak.update(cx, |this, cx| {
+                        this.save_window_state(window, cx);
+                        this.save_session_if_last_window(cx);
+                    });
                     let _ = weak.update(cx, |this, cx| {
                         this.menu_open = false;
                         this.dialog = None;
@@ -8903,6 +9057,45 @@ mod tests {
         assert_eq!(root.ratio, 0.95);
         assert!(!root.set_ratio_at(&[0], 0.2));
         assert!(!root.set_ratio_at(&[9], 0.2));
+    }
+
+    #[test]
+    fn session_layout_round_trips_split_tree() {
+        // 与真实分屏相同的二分结构：根 [1, [2, 3]]，比例/选中项都保留。
+        let mut root = SplitNode::pane(1, 1usize);
+        root.split_active(true, SplitNode::pane(2, 2usize));
+        root.split_active(false, SplitNode::pane(3, 3usize));
+        root.ratio = 0.3;
+        root.children[1].ratio = 0.7;
+        root.children[1].active = 0;
+        root.sync_summary();
+
+        let captured = capture_layout(&root, &mut |id| format!("/tmp/{id}"));
+        let mut next = 100;
+        let restored = restore_layout(&captured, &mut |cwd| {
+            next += 1;
+            (next, cwd.to_string())
+        });
+        assert_eq!(restored.pane_count(), 3);
+        assert!(restored.vertical);
+        assert_eq!(restored.ratio, 0.3);
+        assert!(!restored.children[1].vertical);
+        assert_eq!(restored.children[1].ratio, 0.7);
+        assert_eq!(restored.children[1].active, 0);
+        // 叶窗格按保存的目录重建，pane_id 由 make 分配。
+        assert_eq!(restored.children[1].children[0].terminal, "/tmp/2");
+        assert_eq!(restored.active_terminal(), "/tmp/2");
+    }
+
+    #[test]
+    fn session_layout_single_pane_round_trips() {
+        let root = SplitNode::pane(7, 7usize);
+        let captured = capture_layout(&root, &mut |id| format!("/{id}"));
+        assert_eq!(captured, session::Layout::Pane { cwd: "/7".into() });
+        let restored = restore_layout(&captured, &mut |cwd| (9, cwd.to_string()));
+        assert!(restored.is_pane());
+        assert_eq!(restored.pane_id, 9);
+        assert_eq!(restored.terminal, "/7");
     }
 
     #[test]

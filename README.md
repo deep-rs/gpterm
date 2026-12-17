@@ -23,6 +23,9 @@ DConfig application id: `org.velaos.term`.
 - D-Bus single instance with argument forwarding, `dsg-terminal-exec://`
   protocol;
 - Quake window, window modes and geometry persistence;
+- Session restore: tabs, split layout and each pane's working directory are
+  saved on exit and reopened on the next launch
+  (`advanced.window/restore_session=false` disables it);
 - Chinese and English UI/CLI (Chinese by default);
 - Optional herdr integration: statically linked `crates/herdr-plugin`; when
   enabled in settings, a non-closable herdr tab is appended. See
@@ -97,6 +100,7 @@ src/
   fonts.rs          font rules and metrics
   i18n.rs           Chinese/English catalogue and locale detection
   window.rs         window modes and geometry persistence
+  session.rs        session restore (tabs, splits, pane directories)
   titles.rs         tab title placeholder expansion
   integration.rs    herdr integration settings and state
   single_instance.rs D-Bus single instance and argument forwarding

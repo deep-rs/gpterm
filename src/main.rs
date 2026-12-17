@@ -11,6 +11,7 @@ mod integration;
 mod keys;
 mod plugins;
 mod quake;
+mod session;
 mod settings_ui;
 mod shortcuts;
 mod single_instance;
@@ -384,8 +385,13 @@ fn main() {
     let program = raw_args
         .next()
         .unwrap_or_else(|| "gpterm".to_string());
-    let launch_args = single_instance::normalize_launch_args(raw_args.collect::<Vec<_>>());
-    let cli = cli::parse_from(launch_args.clone());
+    let raw_args: Vec<String> = raw_args.collect();
+    // 必须在 normalize_launch_args 补 `-w 当前目录` 之前判定：会话恢复要知道
+    // 工作目录是不是用户显式指定的。
+    let workdir_explicit = single_instance::has_explicit_workdir(&raw_args);
+    let launch_args = single_instance::normalize_launch_args(raw_args);
+    let mut cli = cli::parse_from(launch_args.clone());
+    cli.workdir_explicit = workdir_explicit;
     // 原版 `optWindowState` 的非法值检查发生在 parser.process 之前：
     // `-m` 缺值（value="") 或非法值都打印 help 并以 0 退出。
     if let Some(raw) = cli.window_mode.as_deref() {
