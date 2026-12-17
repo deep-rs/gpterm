@@ -854,6 +854,11 @@ pub struct MainWindow {
     custom_theme: Option<CustomThemeEditor>,
     /// 设置对话框内容区滚动状态（原版 QScrollArea，侧栏选中跟随偏移）。
     settings_scroll: Entity<ScrollAreaState>,
+    /// 点击侧栏后的选中项：优先于按滚动偏移推导，直到用户滚动内容。
+    /// 末尾分组的标题永远滚不到视口顶部，只看偏移会把点击项算成最后一项。
+    settings_nav: Option<usize>,
+    /// 点击侧栏刚写入的滚动偏移；观察者据此区分程序滚动与用户滚动。
+    settings_nav_offset: Option<f64>,
     /// Shell 下拉项对应的可执行文件路径（下标与 `inputs.shell` 一致）。
     shell_paths: Vec<String>,
     /// 设置对话框控件的即时生效订阅（下拉/滑杆/文本提交/快捷键录制）。
@@ -1119,8 +1124,14 @@ impl MainWindow {
         }
         let settings_scroll = cx.new(|_| ScrollAreaState::default());
         let scroll_observer = settings_scroll.clone();
-        settings_subscriptions.push(cx.observe(&scroll_observer, |_, _, cx| {
+        settings_subscriptions.push(cx.observe(&scroll_observer, |this, state, cx| {
             // 内容滚动后侧栏高亮要跟着变（原版 content.scrollToGroup 联动）。
+            // 点击侧栏自己写入的偏移不算：否则靠后的分组（其标题永远滚不到
+            // 顶部）会被“滚到底高亮最后一项”的规则抢走选中态。
+            if this.settings_nav_offset != Some(state.read(cx).offset) {
+                this.settings_nav = None;
+            }
+            this.settings_nav_offset = None;
             cx.notify();
         }));
 
@@ -1279,6 +1290,8 @@ impl MainWindow {
             preview_theme: None,
             custom_theme: None,
             settings_scroll,
+            settings_nav: None,
+            settings_nav_offset: None,
             shell_paths,
             _settings_subscriptions: settings_subscriptions,
             shortcut_conflict: None,
@@ -5779,7 +5792,10 @@ impl MainWindow {
             - 2.0 * settings_ui::CONTENT_MARGIN;
         // 侧栏包含原版分组和追加在内容末尾的「集成」大项。
         let nav = settings_ui::nav_entries(&layout);
-        let current_nav = settings_ui::nav_index_for_offset(&nav, offset, view_height);
+        // 点击过的项优先（点击时已直接选中）；否则按内容滚动偏移推导。
+        let current_nav = self.settings_nav.unwrap_or_else(|| {
+            settings_ui::nav_index_for_offset(&nav, offset, view_height)
+        });
 
         let status = {
             let base = match &self.herdr_version {
@@ -5952,6 +5968,10 @@ impl MainWindow {
                     .child(crate::i18n::tr(entry.label))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         let _ = weak.update(cx, |this, cx| {
+                            // 直接选中点击项：滚动偏移会被 ScrollArea 夹取，
+                            // 靠后的分组无法只凭偏移推导出来。
+                            this.settings_nav = Some(index);
+                            this.settings_nav_offset = Some(target);
                             this.settings_scroll.update(cx, |state, cx| {
                                 state.offset = target;
                                 cx.notify();
